@@ -1,6 +1,6 @@
 # 42 PGlite 存储迁移：从 idb:// 到 Worker 里的 OPFS AHP（2026-10-30）
 
-> 状态：**Step 1 已落地并通过真实库验收；Step 2 代码完成并通过临时 profile 验收，尚未提交，也没有上真实扩展；Step 3–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
+> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，还没有上真实扩展；Step 3–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
 >
 > 读者：执行本手册的 agent。按 Step 顺序做，每个 Step 能单独发布。动手前读完 §0–§3。
 >
@@ -555,4 +555,4 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 | Step | 日期 | commit | 备注 |
 |---|---|---|---|
 | 1 | 2026-10-30 | `4976569`、`edc19a7` | 真实库验收 7 项全部通过（§4）。与初稿的差异已写回 Step 1：R2 的判据改为 `PG_VERSION`，trim 失败时中止事务（T6），`errorCauseMessage` 从三处扩到五处。真实库备份在 `C:\Users\18368\Desktop\00_myCode\24_cyberSquirrel\favbase-idb-backup-2026-10-30`，至少保留到 Step 3 验收通过 |
-| 2 | 2026-10-30 | 未提交 | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
+| 2 | 2026-10-30 | `48c9241`、`51c8248` | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
