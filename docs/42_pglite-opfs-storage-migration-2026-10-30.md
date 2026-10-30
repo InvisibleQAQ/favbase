@@ -1,6 +1,6 @@
 # 42 PGlite 存储迁移：从 idb:// 到 Worker 里的 OPFS AHP（2026-10-30）
 
-> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，还没有上真实扩展；Step 3–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
+> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，随 Step 3 上了真实扩展；Step 3 已合入本地 `main`，在真实扩展上迁移并验收；Step 4–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
 >
 > 读者：执行本手册的 agent。按 Step 顺序做，每个 Step 能单独发布。动手前读完 §0–§3。
 >
@@ -52,9 +52,9 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 | D5 | **自写薄 Worker 协议**，不用 `PGliteWorker` | Offscreen 只有一个客户端，用不上选主。`PGliteWorker` 继承 `BasePGlite`，在客户端跑 parse / describe / bind / execute，每条查询多次 BroadcastChannel 往返 |
 | D6 | **数据迁移是逐文件复制**：逐条读 IndexedDB 记录，写进 `OpfsAhpFS`，然后由 Postgres 按崩溃恢复打开 | 库的逻辑大小是 1.21 GB，`dumpDataDir` 走 tar 的内存峰值约为库大小的三倍。逐文件复制的峰值是最大单文件（约 120 MB） |
 | D7 | **切换点是 OPFS 根目录的标记文件** `favbase-storage.json`。复制完成、开库成功、迁移跑完、抽查通过之后才写。没有标记的 OPFS 目录一律视为残留，先删再做 | 半成品目录不能重开（§3 R5），标记让中断的迁移可以从头再来 |
-| D8 | **迁移失败时回退 `idb://`**：本次会话照常用 IndexedDB，下次启动重试 | 迁移失败不能把用户锁在库外。IndexedDB 在迁移中只读，回退没有数据风险 |
+| D8 | **迁移失败时回退 `idb://`**：本次会话照常用 IndexedDB，下次启动重试。**标记写入之后不回退** | 迁移失败不能把用户锁在库外。IndexedDB 在迁移中只读，回退没有数据风险。标记写入后新写入只进 OPFS，这时回退会读到旧数据，写进 IndexedDB 的内容在下次启动时全部不可见 |
 | D9 | **本次发布不删 IndexedDB 旧库**。删除是 Step 5，单独发版，动手前问用户 | `deleteDatabase` 不可逆。旧库是唯一的退路 |
-| D10 | **`health` 超时单独放宽到 10 分钟，不做迁移进度界面** | 迁移是一次性的。超过 30 s 时现有 `initDbProxy` 会永久失败，直到页面重载 |
+| D10 | **`health` 超时单独放宽到 10 分钟，并用同一个 id 每秒重发；不做迁移进度界面** | 迁移是一次性的。超过 30 s 时现有 `initDbProxy` 会永久失败，直到页面重载。不重发的话，§4 缺陷 2 丢掉首条消息时要白等 10 分钟 |
 
 ## §2 否决清单（后续不得重提）
 
@@ -68,13 +68,14 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 | `relaxedDurability: true` | 不解决单文件上限，还违反 `lib/database/CLAUDE.md` 的持久性约束 |
 | Offscreen 主线程直接用 OPFS AHP | 同步访问句柄只在 Worker 里可用 |
 | 本次顺手 VACUUM 或删 trgm 索引 | D2 |
+| `PGlite.create` 返回之后再检查句柄失败 | 这时 initdb 已经写在真实库上（§4 F6） |
 
 ## §3 铁律
 
 - **R1 新建 OPFS 库只用 `dataDir` 字符串**：`PGlite.create('opfs-ahp://favbase', opts)`，不传 `fs` 实例。`pglite.ts:556` 的 `pgInitDbOpts = { ...options }` 保留了 `fs`，initdb 的第二个实例会第二次打开 `state.txt`，抛 `NoModificationAllowedError`。
 - **R2 `idb` 上传 `fs` 实例前，initdb 的结果必须已经落盘**。判据是 IndexedDB 里有 `PG_VERSION` 记录，不是数据库存在：PGlite 在 `initialSyncFs` 时就建好数据库，约 5 秒后才用一个事务写入 initdb 的结果，这段时间被打断会留下空库。全新库或空库上传 `fs` 实例时，写入看起来成功，重开后表不存在，属于静默丢数据（§4 F2）。原因是 initdb 分支的第二个实例会重新 `init` 同一个 `fs` 对象，`fs.pg` 指向了错误的 Module。
-- **R3 开库之前先拿 Web Lock，并持有到 Worker 结束**。Worker 死后句柄约 2 秒才释放，直接重开抛 `NoModificationAllowedError`。拿到锁时句柄已全部释放（§4）。
-- **R4 AHP 打开句柄失败不会抛错**：`opfs-ahp.ts` 的 `walk` 只打 `console.error`，之后读这个文件才崩。开库期间必须检测这条日志，见 Step 3 的 `openOpfs`。
+- **R3 开库之前先拿 Web Lock，并持有到 Worker 结束**。Worker 死后句柄约 2 秒才释放，直接重开抛 `NoModificationAllowedError`。拿到锁只保证旧 Worker 已死，不保证句柄全部释放：开句柄实测没有失败过，`removeEntry` 却还会被拒绝约 2 秒（§4）。
+- **R4 AHP 打开句柄失败不会抛错，必须在 Postgres 启动之前中止**。`opfs-ahp.ts` 的 `walk` 只打 `console.error`。`PG_VERSION` 没有句柄时 `lstat` 抛错，PGlite 判断文件不存在，走 initdb，把模板集群写在真实库上（§4 F6）。所以日志钩子要直接抛错，让 `fs.init` 失败。等 `PGlite.create` 返回再检查已经晚了。
 - **R5 半成品 OPFS 目录不能重开**。`#init` 只有全新状态才建 1000 个池文件，否则只补到 100 个，initdb 随后抛 `No more file handles available in the pool`。没有标记文件时，先删目录。
 - **R6 复制时每 50 个条目 `await fs.maintainPool()`**。`writeFile` 不补池，真实库有 1090 个文件，超过初始的 1000 个。
 - **R7 复制时不用 `mkdir` 的 `recursive`**。`_mkdirState` 的这个分支有 bug（`currentPath.push(path)`）。按 key 排序后逐级创建。
@@ -84,6 +85,9 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 - **R11 不跨 Worker 边界传 Drizzle 的 `parsers`**。它们是函数，不能结构化克隆。边界上只传 `sql`、`params`、`rowMode`。
 - **R12 主 checkout 的 `.output/chrome-mv3` 就是用户正在运行的扩展**。在主 checkout 跑 `pnpm build` 并重载，就会对真实数据生效。Step 1 与 Step 3 动真实数据之前先问用户。验证构建放在隔离副本里（`git archive HEAD | tar -x -C <目录>`）。
 - **R13 `chrome.runtime.reload()` 关掉所有扩展页**，包括用户开着的。动手前告知用户。
+- **R14 有标记时，开库之前先确认 `state.txt` 首行有 `PG_VERSION`**。`#init` 把解析不了的状态当成新库，PGlite 随后 initdb，用户看到的是一个空库。`checkpointState` 先 `truncate` 后 `write`，崩溃时可能留下空的 `state.txt`。
+- **R15 AHP 打开池句柄失败时既不抛错也不返回**。`#init` 和 `maintainPool` 在 `new Promise(async ...)` 里开句柄，失败只产生一个 unhandled rejection，外层 promise 永不 settle。开库期间要监听 `unhandledrejection`，否则 Worker 持锁挂起，回退走不到。
+- **R16 标记写在 R15 的 race 之外**。输掉 race 的开库流程在 `terminate` 生效之前还在运行，它写下的标记会让这次回退的写入在下次启动时不可见。
 
 ## §4 实测数据（2026-10-30）
 
@@ -141,6 +145,7 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 | T5.1, P1–P4, D1 | 强杀 Worker（5 次）或重载页面（1 次） | 共 6 次，已确认的写入都在 |
 | P1–P4, D1 | 拿到 Web Lock 的耗时 | 约 2.0–2.1 s，拿到后全部句柄可开（5/5） |
 | T5 | 不等锁立刻重开 | `NoModificationAllowedError` |
+| F6 | 有标记的库，占住 `PG_VERSION` 底层文件的句柄后开库 | 按初稿的 `openOpfs`：报 `reading 'getSize'`，释放句柄重开后 `relation "step3_probe" does not exist`，库被 initdb 覆盖。修复后：报 `OPFS access handle unavailable`，数据都在。Node 里用真实 PGlite 和 `OpfsAhpFS` 复现了相同症状，现在是 `opfs-storage.postgres.test.ts` 的用例 |
 
 ### 真实 Offscreen
 
@@ -192,16 +197,71 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 2. **新端口的首条消息可能丢失。** `port-bridge.ts` 在 `ensureOffscreen()` 之后才监听 `callerPort.onMessage`，Offscreen 也可能还没注册 `onConnect`，这是读代码得出的原因。实测：首条查询 15 s 没有响应，重发后立刻返回，两个构建都出现过。app.html 自己的 `RPC timeout (health, 30000ms)` 在 `0f2be22` 的 3 次完整运行里出现 2 次，在 Step 2 的 3 次里没有出现。样本太少，不能说明 Step 2 有改善。这个超时之后，该页面的 `initDbProxy` 一直失败，直到页面重载。
 3. **FFmpeg 缩块重试必然失败。** `ffmpeg.writeFile` 把 `data.buffer` 转移给 FFmpeg Worker，`splitAudioIntoChunks` 下一轮再写同一份 `audioBytes` 时抛 `DataCloneError`，最终报 `ASR_CHUNKING_FAILED`。同一样本 `maxBytes` 为 400000 时失败，2000000 时成功。
 
+### Step 3 验收（真实库副本）
+
+`research/step3-real-copy.mjs` 把 Step 1 的备份（1116 条记录，1.2 GB）还原进临时 profile，用 Step 2 的构建打开取基线，再换成 Step 3 的构建迁移。真实库没有参与。下表的数字来自 5 次运行，最后一次用最终代码，12 项全部通过。
+
+| 项目 | 结果 |
+|---|---|
+| 迁移耗时 | 浏览器启动后 22–25 s 写完标记，复制在第 6–7 s 开始 |
+| 迁移内存峰值 | 单进程 552–674 MB，全部进程 1419–1507 MB |
+| 数据 | 9 张表的行数和逐行 md5 都与基线相同：`items` 9655，`item_chunks` 12437，`item_chunk_terms` 12437，`item_contents` 5044，`tags` 5529，`item_tags` 15663，`sources` 210，`authors` 5332，`chat_conversations` 0 |
+| IndexedDB | 全部记录的 key、时间戳、大小的摘要在迁移前后相同 |
+| 迁移中打开 app.html | 等待后正常加载，没有 `RPC timeout` |
+| 检索 | HNSW 的执行计划与基线相同，向量、trigram、tsvector、标签查询都有结果 |
+| 页面 | `/`、`/collections`、`/chat`、`/settings`、`/collections/bilibili`、`/collections/x`、`/collections/zhihu` 没有数据库错误 |
+| TOAST 越过 127 MiB | 插入 3500 条向量后长到 137486336 字节，重启后都在 |
+| 重启 | 首条查询 4.7–4.8 s，单进程峰值 442 MB，全部进程 1022 MB。同一个库在 `idb://` 上打开时约 1.7 GB、2.7 GB |
+| Offscreen 不存在时打开 app.html | 10 轮都在 5.0–5.4 s 加载，没有 `RPC timeout` |
+| 旧 Worker 死后立刻重开有标记的库 | 16 轮全部成功，4.1–9.7 s |
+| 写入中强杀浏览器 | 2 次，已确认的 1055、1190 条都在 |
+| 停止条件的恢复流程 | 2 次，`removeEntry` 在拿到锁后 2.2–2.7 s 才成功。之后从 IndexedDB 重新复制，9 张表与基线相同 |
+| 复制中强杀浏览器（验收第 9 步） | 下次启动删除半成品，重新复制成功 |
+| 复制中只关 Offscreen | 2 次。一次 `removeEntry` 被拒绝，回退 IndexedDB，下一次启动迁移成功；一次直接重新复制成功 |
+
+`research/step3-acceptance.mjs` 的小库场景，全部通过：
+
+| 项目 | 结果 |
+|---|---|
+| 全新安装（验收第 8 步） | 能建库，重启后数据还在，标记是 `migratedFrom: null`，没有创建 `/pglite/favbase` |
+| 迁移 | 行数相同，IndexedDB 摘要不变，标记是 `migratedFrom: 'idb'` |
+| 回退 | 删掉标记并占住 `state.txt`，`removeEntry` 失败，第二个 Worker 打开 IndexedDB，约 5.3 s 恢复 |
+| 重试 | 释放句柄后重新迁移，回退期间写入的行在 OPFS 里 |
+| 有标记，占住 `state.txt` | `open-failed`，`fallback: false`，不起第二个 Worker，IndexedDB 摘要不变，恢复后数据都在 |
+| 有标记，占住数据文件（F6） | 同上，报 `OPFS access handle unavailable` |
+| 有标记，占住池文件（R15） | 同上。`unhandledrejection` 在真实 Worker 里接住了挂起 |
+| 有标记，清空 `state.txt`（R14） | 同上，报 `Unexpected end of JSON input`，恢复文件后数据都在 |
+| 开库失败之后的新请求 | 3 ms 收到 `DatabaseRpcHandler stopped` |
+
+`pnpm compile` 通过，`pnpm test` 全绿：扩展 2544 个用例，`packages/favbase` 263 个。`manifest.json` 与运行中的构建逐字节相同，SW bundle 检查通过。
+
+### Step 3 验收（真实库）
+
+用户 2026-10-30 同意迁移，并说明库里都是测试数据，全部清理也没事。所以没有重新备份。运行的是主 checkout 的构建，`manifest.json` 与之前逐字节相同。
+
+| 项目 | 结果 |
+|---|---|
+| 迁移耗时 | 重载后 20 s 写完标记，复制在第 5 s 开始 |
+| 数据 | 9 张表的行数和逐行 md5 与迁移前相同：`items` 9655，`item_chunks` 12437，`item_chunk_terms` 12437，`item_contents` 5044，`tags` 5529，`item_tags` 15663，`sources` 210，`authors` 5332，`chat_conversations` 0 |
+| IndexedDB | 1114 条记录，摘要在迁移前后相同 |
+| 检索与页面 | HNSW 走索引，向量、trigram、tsvector、标签查询都有结果，7 个路由没有数据库错误 |
+| 写入中 `chrome.runtime.reload()` | 已确认的 1087 条都在，5.8 s 恢复，日志没有 `NoModificationAllowedError`，其余 9 张表的 md5 不变 |
+| 书签同步 | `last_attempt_at`、`last_success_at` 更新，用时 0.6 s，页面没有数据库错误 |
+
+第 5 步的 embedding 没有在真实库上跑：待嵌入的只有 x 的 1237 条，约 5 MB，撑不过 127 MiB，还要花用户的 API 额度。TOAST 文件现在是 118382592 字节，越过 127 MiB 的验证在真实库副本上。
+
 ### 未验证
 
-- `[UNKNOWN]` 真实 1.2 GB 库的复制耗时与内存峰值。
-- `[UNKNOWN]` 真实 1.2 GB 库在 Worker 里的启动耗时与内存。
-- `[UNKNOWN]` OPFS 写满磁盘时的错误语义。
-- `[UNKNOWN]` 断电或系统崩溃。AHP 的 `write` 只把 `/pg_wal` 加入待 flush 集合，上面的强杀测试只覆盖进程级中止。
+- `[UNKNOWN]` OPFS 写满磁盘时的错误语义。读源码的结论：开库之后池句柄失败会让 `syncToFs` 永不 settle（R15），Worker 的 `tail` 和 `rpc-handler` 的 drain loop 一起挂起，直到重载扩展。没有复现。
+- `[UNKNOWN]` 断电或系统崩溃。AHP 的 `write` 只把 `/pg_wal` 加入待 flush 集合，上面的强杀测试只覆盖进程级中止。复制时 `writeFile` 同样如此，所以标记落盘时数据文件可能还在系统缓存里。
+- `[UNKNOWN]` 新 Worker 开句柄时撞上未释放的句柄。16 轮没有出现，但 `removeEntry` 说明窗口存在。撞上时开库报错（`fallback: false`），重载扩展后恢复，不丢数据。
+- `[UNKNOWN]` `checkpointState` 在 `truncate` 与 `write` 之间崩溃。R14 让它报错而不是变成空库，但 `state.txt` 没有办法重建，目前的退路是 IndexedDB 旧库。
 - `[UNKNOWN]` 文件数远超 1100 时的启动耗时。
 - `[UNKNOWN]` 超长路径下的 profile：Chrome 155 的 `indexedDB.open` 失败，只改成短路径后恢复。可能是路径长度，原因没有确认。临时 profile 放在 `%LOCALAPPDATA%\Temp\fbs-*` 这样的短路径。
 
 单条记录上限只在 Chrome 155 上复现：系统装的 Chrome 149 存入 142 MB 不可压缩的记录没有报错。验证这个上限要用 155，否则会误判通过。
+
+已知缺口：`chrome-port-rpc.ts` 的 `connect()` 没有 single-flight。`ensureOffscreen` 持续失败时，`health` 的每次重发都会多起一条重试链。只有 SW 传 `ensureOffscreen`，这次没有处理。
 
 ### 脚本
 
@@ -213,10 +273,14 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 
 `research/step2-acceptance.mjs <扩展目录>` 跑 Step 2 验收，只用临时 profile。它读 `%TEMP%/step2-probe.m4a`，生成方式是 `ffmpeg -f lavfi -i sine=frequency=440:duration=60 -c:a aac -b:a 128k <输出>`。
 
+`research/step3-acceptance.mjs <Step 2 构建> <Step 3 构建>` 跑小库场景。`research/step3-real-copy.mjs <备份目录> <Step 2 构建> <Step 3 构建>` 在临时 profile 里还原备份后跑真实库副本的全部项目。两者共用 `research/step3-lib.mjs`，都不碰真实库，结束后删除临时 profile。
+
 写验证脚本时注意两点：
 
 - 对 Worker target 开 CDP 会话后，`Runtime.enable` 和 `Runtime.evaluate` 不返回，不能据此判断 Worker 卡住。要看 Worker 的进度，让它经 `BroadcastChannel` 上报，由 `welcome.html` 收集。
 - `/json/new?` 会丢掉 URL 的 `#` 片段，路由要在页面加载后设置 `location.hash`。
+- `--load-extension` 的临时 profile 里，`onInstalled` 和 `onStartup` 没有带起 Offscreen，要由页面的 `connect` 触发。
+- IndexedDB 的摘要要最后取。库开在 `idb://` 上时，只读查询也可能触发一次同步。
 
 ## Step 1 — 止血（仍用 `idb://`）
 
@@ -408,23 +472,32 @@ await new Promise<void>((acquired, rejected) => {
 
 ### 启动流程
 
-全部在 Worker 里，拿到 Web Lock 之后执行：
+全部在 Worker 里，拿到 Web Lock 之后执行。启动参数经 `start` 消息传入：`new Worker` 的 URL 必须静态，带不了查询参数。Worker 在模块顶层同步注册一次性的 `message` 监听。
 
-| 情况 | 动作 |
-|---|---|
-| 启动参数 `preferIdb: true` | 打开 `idb://`（Step 1 的方式），结束 |
-| 有标记文件 | 打开 `opfs-ahp://favbase`，结束 |
-| 无标记文件，`favbase` 目录存在 | 删除目录，继续下一行 |
-| 无标记文件，`isIdbDatabaseInitialized` 为 true | 复制 → 打开 → `runMigrations` → 抽查 → 写标记 |
-| 无标记文件，`isIdbDatabaseInitialized` 为 false | 打开（全新建库）→ `runMigrations` → 写标记 |
+| 情况 | 动作 | 失败时回退 |
+|---|---|---|
+| 启动参数 `preferIdb: true` | 打开 `idb://`（Step 1 的方式）→ `runMigrations` | 否 |
+| 有标记文件 | 校验 `state.txt`（R14）→ 打开 `opfs-ahp://favbase` → `runMigrations` | 否 |
+| 无标记文件，`favbase` 目录存在 | 删除目录，继续下一行 | 是 |
+| 无标记文件，`isIdbDatabaseInitialized` 为 true | 复制 → 打开 → `runMigrations` → 抽查 → 写标记 | 是 |
+| 无标记文件，`isIdbDatabaseInitialized` 为 false | 打开（全新建库）→ `runMigrations` → 写标记 | 是 |
 
 用 Step 1 的 `isIdbDatabaseInitialized` 判断旧库，不要只看 `indexedDB.databases()`：首启中断留下的空库没有可复制的内容，按旧库处理会把空目录当成迁移结果。也不要单独用 `indexedDB.open` 探测，它会创建空库。
 
-复制、开库、迁移、抽查任何一步失败时：
+确认没有标记之后，到写完标记之前，任何一步失败时：
 
-1. Worker 发 `open-failed`，带上阶段和错误信息。
+1. Worker 发 `open-failed`，带上 `phase`、`fallback: true` 和错误信息。
 2. Offscreen 终止这个 Worker，用 `preferIdb: true` 启动新 Worker。新 Worker 要等约 2 秒的锁。
 3. 下次启动时，没有标记文件，自动重试。
+
+其余失败的 `fallback` 都是 `false`，Offscreen 不起第二个 Worker：
+
+- 读不了标记：不知道库在哪。
+- 有标记时开库或迁移失败：D8。
+- 写标记失败且文件可能还在：下次启动会切到 OPFS，这次回退的写入就不可见了。
+- Worker 崩溃（`error`、`messageerror`）：Offscreen 不知道它走到了哪一步。
+
+`fallback` 由 Worker 决定，client 不做 phase 表。
 
 ### 复制
 
@@ -459,33 +532,40 @@ await fs.closeFs();
 
 ```ts
 async function openOpfs(options: PGliteOptions): Promise<PGlite> {
-  let handleFailed = false;
   const realError = console.error;
   console.error = (...args: unknown[]) => {
-    if (String(args[0]).startsWith('Error opening file handle')) handleFailed = true;
     realError(...args);
+    if (String(args[0]).startsWith('Error opening file handle')) {
+      throw new Error('OPFS access handle unavailable');
+    }
   };
   try {
-    const pg = await PGlite.create('opfs-ahp://favbase', options);
-    if (handleFailed) throw new Error('OPFS access handle unavailable');
-    return pg;
+    return await PGlite.create('opfs-ahp://favbase', options);
   } finally {
     console.error = realError;
   }
 }
 ```
 
-检测逻辑来自读源码（R4），实测里这条日志没有出现过。
+钩子里抛错会从 `walk` 的 `catch` 传出去，`fs.init` 随之失败，这时 Postgres 还没有启动（R4、§4 F6）。
+
+有标记时，`assertOpfsLibrary` 先用 `getFile()` 读 `state.txt`，解析首行，确认 `root.children.PG_VERSION` 存在（R14）。目录或文件不存在、内容为空、解析失败都抛错，不吞掉 `NotFoundError`。复制和全新建库的分支不做这项校验，目录是它们自己建的。
 
 ### 抽查与标记
 
 抽查：`select count(*)` 查 `_migrations`、`items`、`item_chunks`，确认都能返回。这一步只证明库能读，不证明数据完整，完整性由验收第 2 步对比。
 
-标记：写到 OPFS 根目录的 `favbase-storage.json`，内容 `{ version: 1, migratedFrom: 'idb' | null, at }`。用同步句柄写，`flush` 后 `close`。
+标记：写到 OPFS 根目录的 `favbase-storage.json`，内容 `{ version: 1, migratedFrom: 'idb' | null, at }`。用同步句柄写，`flush` 后 `close`。判断标记只看文件是否存在，不解析内容：进程在建文件和写内容之间被杀时，前面的检查都已通过。
+
+标记由 `boot` 在开库的 race 之后写（R16）。写入失败时删掉文件；文件还在或查不清时，`fallback` 改为 `false`。
 
 ### `health` 超时
 
-改 `lib/database/bridges/proxy-driver.ts`：`call` 增加超时参数，`healthCheck` 传 `HEALTH_TIMEOUT_MS = 10 * 60_000`。计时器和 `deadlineAt` 都用这个值，否则 handler 会以过期拒绝。其他操作保持 30 s。
+改 `lib/database/bridges/proxy-driver.ts`：`call` 对 `health` 用 `HEALTH_TIMEOUT_MS = 10 * 60_000`。计时器和 `deadlineAt` 都用这个值，否则 handler 会以过期拒绝。其他操作保持 30 s。
+
+`health` 用同一个 id、同一个 `deadlineAt` 每秒重发一次。`port-bridge.ts` 在 `ensureOffscreen()` 之后才挂 `onMessage`，Offscreen 还不存在时首条消息会丢（§4 缺陷 2）。第一条在途时，副本被 in-flight 检查忽略；回复之后才到的副本会再答一次，调用端丢弃这个回答。其他操作不幂等，不能重发（§4 缺陷 1）。
+
+改 `lib/database/bridges/rpc-handler.ts`：`stop()` 之后到达的请求回 `DatabaseRpcHandler stopped`，不再静默丢弃。否则开库失败之后才打开的页面要等满 10 分钟。
 
 ### 测试
 
@@ -494,11 +574,14 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 - 启动流程表的每一行。
 - 复制：目录与文件顺序、每 50 个条目补池、大小不符时抛错。
 - 失败回退：`open-failed` 后用 `preferIdb` 重启。
-- `health` 用长超时，`query` 仍是 30 s。
+- `health` 用长超时并重发，`query` 仍是 30 s 且不重发。
+- `opfs-storage.postgres.test.ts`：真实 PGlite 加真实 `OpfsAhpFS`，跑在内存 OPFS 上，覆盖 R14 的判据和 §4 F6。升级 PGlite 后 `state.txt` 的格式变了，这里会先失败。
 
 ### 验收
 
 警告：这一步对真实数据不可自动撤销。标记写入后，新写入只进 OPFS。先问用户（R12、R13）。
+
+状态：真实库上完成了第 1–4、6、7 步和第 5 步的同步，真实库副本上完成了第 2–7 步，临时 profile 上完成了第 8、9 步，结果见 §4。第 5 步的 embedding 没有在真实库上跑，原因见 §4。
 
 1. 记录迁移前的行数：`items`、`item_chunks`、`item_chunk_terms`、`tags`、`item_tags`、`chat_conversations`。
 2. 构建并重载扩展。迁移完成后比较这些行数。预期：完全相同。
@@ -513,8 +596,26 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 停止条件：第 2 步行数不一致时，不要继续写入：
 
 1. 关掉所有扩展页。
-2. 删除 `favbase-storage.json` 和 `favbase` 目录。
+2. 经 CDP 在 Service Worker 目标里运行下面的脚本。
 3. 重载扩展。系统从未改动的 IndexedDB 重新复制。
+
+```js
+await chrome.offscreen.closeDocument();
+await navigator.locks.request('favbase-pglite', async () => {
+  const root = await navigator.storage.getDirectory();
+  await root.removeEntry('favbase-storage.json');
+  for (let i = 0; i < 300; i += 1) {
+    try {
+      return await root.removeEntry('favbase', { recursive: true });
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  throw new Error('favbase directory never became removable');
+});
+```
+
+只关扩展页不够：Worker 跟着 Offscreen 活着，一直持有句柄。目录要在锁内删除，并且要重试：拿到锁之后约 2 秒内 `removeEntry` 仍被拒绝（§4）。这段脚本在扩展页上验证过，没有在 Service Worker 目标上运行过。
 
 这个恢复方式只在标记写入后没有新写入时成立。后续写入只存在于 OPFS。
 
@@ -524,8 +625,8 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 
 ## Step 4 — 收尾
 
-- 更新 `lib/database/migrations/CLAUDE.md` 第 11、12 行的 30 s 约束和 `idb://` 批量回填说明。持有者、启动顺序、Worker 这一跳已随 Step 2 更新。
-- 把 §3 里长期有效的约束写进 `lib/database/CLAUDE.md`：R1、R4、R5、R9。R2、R3 已写入，R2 在 Step 5 移除 `preferIdb` 之前都成立。
+- 更新 `lib/database/migrations/CLAUDE.md` 的 `idb://` 批量回填说明。30 s 已随 Step 3 改成 10 分钟，持有者、启动顺序、Worker 这一跳已随 Step 2 更新。
+- 把 §3 里长期有效的约束写进 `lib/database/CLAUDE.md`：R1、R4、R5、R9、R14、R15、R16。R2、R3 已写入，R2 在 Step 5 移除 `preferIdb` 之前都成立。
 - 新增 `docs/adr/0006`：记录存储后端决定和被否决的方案。
 - 在本文档 §6 写落地记录。
 - 发版按根 `CLAUDE.md`「发布」执行，版本号先递增再打包。
@@ -536,6 +637,7 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 
 - Step 3 已发布，经过至少一个版本的使用，没有回退需求。
 - 用户明确同意。`deleteDatabase` 不可逆，删除后回滚只能丢失迁移以来的数据。
+- 想好 `state.txt` 损坏时的退路。IndexedDB 旧库是目前唯一的退路，删除后这种损坏无法恢复（§4「未验证」）。
 
 改动：Worker 在有标记文件时调用 `indexedDB.deleteDatabase('/pglite/favbase')`，然后移除 `TrimmingIdbFs` 和 `preferIdb` 回退路径。
 
@@ -556,3 +658,4 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 |---|---|---|---|
 | 1 | 2026-10-30 | `4976569`、`edc19a7` | 真实库验收 7 项全部通过（§4）。与初稿的差异已写回 Step 1：R2 的判据改为 `PG_VERSION`，trim 失败时中止事务（T6），`errorCauseMessage` 从三处扩到五处。真实库备份在 `C:\Users\18368\Desktop\00_myCode\24_cyberSquirrel\favbase-idb-backup-2026-10-30`，至少保留到 Step 3 验收通过 |
 | 2 | 2026-10-30 | `48c9241`、`51c8248` | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
+| 3 | 2026-10-30 | `8f40faa` | 真实库已迁移并验收（§4），用户运行的扩展是这一版，IndexedDB 旧库和备份都保留。与初稿的差异已写回 Step 3：回退只属于没有标记的分支，启动参数走 `start` 消息，`health` 重发，`openOpfs` 在日志钩子里抛错（§4 F6），有标记时先校验 `state.txt`，`stop()` 之后回错误，标记写在 race 之外。因 Step 3 失效的 `CLAUDE.md` 行和 `v008` 注释随代码更新 |

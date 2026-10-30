@@ -388,3 +388,36 @@ CLI alias flag or SKILL.md starts teaching it.
       extension release that implements it; the window between them is the
       residual
 - [ ] Owners: `lib/chat/CLAUDE.md` (模型可见面), `skills/favbase/CLAUDE.md`
+
+---
+
+## Gotcha 9: A dependency logs the failure, and the next step reads "nothing there"
+
+**Symptom**: One open fails with an error that names neither the library nor
+the data (`Cannot read properties of undefined (reading 'getSize')`). The next
+open succeeds on a database with your tables gone. Tests with fakes are green,
+because a fake has no existence check to swallow the throw.
+
+**Cause**: `OpfsAhpFS` only logs a file handle it could not open. `lstat` on that
+file then throws, PGlite's existence check reads any failure as "missing", and
+"missing" has a destructive default: initdb writes a fresh cluster over the live
+library (docs/42 R4, §4 F6). A check after the call returns is too late, because
+the damage happens inside the call.
+
+**Trigger — ask this whenever**:
+
+- a dependency logs instead of rethrowing, or cannot settle on failure
+  (`new Promise(async ...)`)
+- "does not exist" leads to a write: create, initialize, overwrite, reset
+- a one-way switch (a marker, a migration flag) rests on a step that can fail
+  without saying so
+
+**Prevention checklist**:
+
+- [ ] Stop the operation before its first write, not after it returns
+- [ ] Tell "absent" from "could not read" before any branch that creates
+- [ ] Inject the failure on the real platform: hold the handle, empty the state
+      file. A fake encodes what you already believed
+- [ ] After the injected failure, release it, reopen, and assert the **data**,
+      not the error message
+- [ ] Owners: docs/42 R4 and R14, `lib/database/worker/opfs-storage.ts`
