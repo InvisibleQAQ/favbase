@@ -1,6 +1,6 @@
 # 42 PGlite 存储迁移：从 idb:// 到 Worker 里的 OPFS AHP（2026-10-30）
 
-> 状态：**Step 1 已落地并通过真实库验收；Step 2–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
+> 状态：**Step 1 已落地并通过真实库验收；Step 2 代码完成并通过临时 profile 验收，尚未提交，也没有上真实扩展；Step 3–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
 >
 > 读者：执行本手册的 agent。按 Step 顺序做，每个 Step 能单独发布。动手前读完 §0–§3。
 >
@@ -152,10 +152,50 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 - Worker 里 `typeof chrome === 'undefined'`，`navigator.locks` 可用，`indexedDB.databases()` 能看到 `/pglite/favbase`。
 - `tsc --noEmit` 通过，不用改 `tsconfig`。
 
+### Step 2 验收（临时 profile）
+
+构建从工作区拷到隔离副本，不含 `.env.local`，装进临时 profile。库里只有探针数据，不是真实库。对照组是用同样方法构建的 `0f2be22`。
+
+| 项目 | `0f2be22` | Step 2 |
+|---|---|---|
+| Worker target | 0 个 | 1 个，Web Lock `favbase-pglite` 被持有，Offscreen 没有请求 PGlite 资源 |
+| 12–14 s 慢查询期间 Offscreen 主线程的最大间隔 | 13861 ms | 31–37 ms |
+| FFmpeg 切块（60 s AAC 样本，单轮） | 成功 | 慢查询期间成功 |
+| 关闭 Offscreen 后恢复查询 | 792 ms | 767–798 ms，日志没有 `NoModificationAllowedError` |
+| 重启浏览器 | 数据还在 | 数据还在 |
+| 书签同步（app.html 的真实同步） | 3 条入库 | 3 条入库 |
+| 事务 | commit 保留，rollback 丢弃 | commit 保留，rollback 丢弃 |
+| `/`、`/collections`、`/chat`、`/settings`、`/collections/bilibili`、`/collections/github` | 没有数据库错误 | 没有数据库错误 |
+
+`0f2be22` 的切块在慢查询占住主线程之前就结束了（126 ms），所以切块这一行不能说明它被阻塞，差异要看主线程间隔。
+
+其余结果：
+
+- 首启：5 个全新 profile，打开 app.html 1.2 s 后发首条查询，1.8–2.9 s 返回。这一组用的是带阶段上报的副本。
+- F4、F5：`fresh-profile-check.mjs` 通过。
+- 产物：`manifest.json` 与运行中的构建逐字节相同，SW bundle 检查通过。Offscreen 图上的 8 个 chunk 没有 PGlite 标记。Worker 产物是 `assets/pglite-worker-<hash>.js`（694 kB）。app.html 的公共 chunk 仍带 PGlite 运行时（486 kB），来源是 `proxy-db.ts` 的 `drizzle-orm/pglite`。
+- `pnpm compile` 通过，`pnpm test` 全绿：扩展 2415 个用例，`packages/favbase` 263 个。
+
+没有覆盖的部分：
+
+- 真实转录：临时 profile 没有 ASR key，所以「同时跑转录」只验收到 FFmpeg 切块。
+- `chrome.runtime.reload()`：`--load-extension` 的临时 profile 里，重载后扩展不再出现，`0f2be22` 也一样。验收第 4 步改用关闭 Offscreen 和重启浏览器。
+- 真实库：1.2 GB 的库没有在 Worker 里打开过。
+
+`pnpm dev` 下数据库不可用，这不是 Step 2 引入的：`0f2be22` 报 `Invalid FS bundle size: 837 !== 6293225`。Step 2 的 4 次查询（每次等 25 s）都没有响应，Offscreen 也没有初始化失败的日志，挂起原因没有查。两边各跑了一次。
+
+### Step 2 验收发现的已有缺陷
+
+三项在 `0f2be22` 上同样存在，Step 2 没有改动。
+
+1. **页面端口上的请求执行两次。** 扩展页的 `chrome.runtime.connect` 同时触发 SW PortBridge 和 `rpc-handler.ts` 的 `onConnect`，后者不校验发送方。Offscreen 已存在且 relay 建好之后，同一条请求会到达两次。实测：长连接端口上一条不带事务的 `INSERT` 产生 2 行。带事务的请求只执行一次，relay 那一份因 owner port 不符被拒绝。
+2. **新端口的首条消息可能丢失。** `port-bridge.ts` 在 `ensureOffscreen()` 之后才监听 `callerPort.onMessage`，Offscreen 也可能还没注册 `onConnect`，这是读代码得出的原因。实测：首条查询 15 s 没有响应，重发后立刻返回，两个构建都出现过。app.html 自己的 `RPC timeout (health, 30000ms)` 在 `0f2be22` 的 3 次完整运行里出现 2 次，在 Step 2 的 3 次里没有出现。样本太少，不能说明 Step 2 有改善。这个超时之后，该页面的 `initDbProxy` 一直失败，直到页面重载。
+3. **FFmpeg 缩块重试必然失败。** `ffmpeg.writeFile` 把 `data.buffer` 转移给 FFmpeg Worker，`splitAudioIntoChunks` 下一轮再写同一份 `audioBytes` 时抛 `DataCloneError`，最终报 `ASR_CHUNKING_FAILED`。同一样本 `maxBytes` 为 400000 时失败，2000000 时成功。
+
 ### 未验证
 
 - `[UNKNOWN]` 真实 1.2 GB 库的复制耗时与内存峰值。
-- `[UNKNOWN]` `pnpm dev` 下 Worker 能否加载。本项目 `.output/chrome-mv3-dev` 上次构建是 8 月，Step 2 按构建产物验收。
+- `[UNKNOWN]` 真实 1.2 GB 库在 Worker 里的启动耗时与内存。
 - `[UNKNOWN]` OPFS 写满磁盘时的错误语义。
 - `[UNKNOWN]` 断电或系统崩溃。AHP 的 `write` 只把 `/pg_wal` 加入待 flush 集合，上面的强杀测试只覆盖进程级中止。
 - `[UNKNOWN]` 文件数远超 1100 时的启动耗时。
@@ -170,6 +210,13 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 `research/ext-probe2.mjs` 在真实 Offscreen 里跑一次构建产物，它从脚本同级的 `wt/.output` 取 Worker 文件，用前要准备这个隔离构建。`research/idb-sizes.mjs` 与 `research/toast-breakdown.mjs` 只读真实库。CDP 端口的取法见 docs/31 §1。
 
 `research/idb-backup.mjs <目录>` 把真实库逐条备份到本机并校验 sha256，只读。`research/fresh-profile-check.mjs <扩展目录>` 在临时 profile 里跑 F4、F5，结束后删除 profile，不碰真实库。
+
+`research/step2-acceptance.mjs <扩展目录>` 跑 Step 2 验收，只用临时 profile。它读 `%TEMP%/step2-probe.m4a`，生成方式是 `ffmpeg -f lavfi -i sine=frequency=440:duration=60 -c:a aac -b:a 128k <输出>`。
+
+写验证脚本时注意两点：
+
+- 对 Worker target 开 CDP 会话后，`Runtime.enable` 和 `Runtime.evaluate` 不返回，不能据此判断 Worker 卡住。要看 Worker 的进度，让它经 `BroadcastChannel` 上报，由 `welcome.html` 收集。
+- `/json/new?` 会丢掉 URL 的 `#` 片段，路由要在页面加载后设置 `location.hash`。
 
 ## Step 1 — 止血（仍用 `idb://`）
 
@@ -303,9 +350,10 @@ try {
 - 新增 `lib/database/worker/client.ts`：Offscreen 侧的 `query` / `exec` 适配器。
 - 改 `rpc-handler.ts`：`pglite` 字段的类型从 `PGlite` 改成只含 `query`、`exec` 的接口。其余逻辑不动。
 - 改 `lib/database/db.ts`：`initDbMain` 保持「先同步 `startListening`，再异步启动 Worker，最后 `setPGlite`」的顺序（`lib/database/CLAUDE.md`）。Offscreen 不再静态 import PGlite。
-- `initDbMain` 返回的 Drizzle 实例和 `getPGlite()` 没有 Offscreen 调用方，可以删除。删除前再 grep 一次。
+- `initDbProxy` 的再导出从 `db.ts` 移到 `lib/database/index.ts`。`proxy-db.ts` value-import 的 `drizzle-orm/pglite` 会带上完整 PGlite，只删 `db.ts` 里的 import 不够。
+- `initDbMain` 改为返回 `Promise<void>`，Drizzle 实例和 `getPGlite()` 已删除。去重状态留在 `db-state.ts`，它在 SW 图上，对 client 只能 `import type`。
 
-Worker 的启动写法：
+Worker 的启动写法（`client.ts` 的 `startPGliteWorker`）：
 
 ```ts
 const worker = new Worker(new URL('./pglite-worker.ts', import.meta.url), { type: 'module' });
@@ -314,17 +362,24 @@ const worker = new Worker(new URL('./pglite-worker.ts', import.meta.url), { type
 Web Lock 的写法（名字定义成常量）：
 
 ```ts
-await new Promise<void>((acquired) => {
-  void navigator.locks.request('favbase-pglite', () => {
-    acquired();
-    return new Promise<never>(() => {}); // held until this Worker dies
-  });
+await new Promise<void>((acquired, rejected) => {
+  navigator.locks
+    .request('favbase-pglite', () => {
+      acquired();
+      return new Promise<never>(() => {}); // held until this Worker dies
+    })
+    .catch(rejected);
 });
 ```
+
+`.catch(rejected)` 不能省：`request` 被拒绝时要走 `open-failed`，否则 Worker 永远挂起。
 
 ### 错误语义
 
 - Worker 的 `error` / `messageerror` 事件：reject 所有等待中的请求，之后的调用立即 reject。这一步不做自动重启。
+- 解码失败的 Worker 消息按同样方式处理。`rpc-handler.ts` 的 drain loop 在 `await query` 上没有超时，丢掉响应会让全部数据库请求永远排队。
+- 进入失败状态时终止 Worker：未捕获错误不一定杀死 Worker，活着的 Worker 一直占着 Web Lock。
+- 请求先过 encoder，非法时在 client 本地 reject。`rpc-handler.ts` 对 payload 只做类型断言，而 Worker 静默丢弃非法请求，发出去就等不到响应。
 - 错误只传 `message` 字符串。`rpc-handler.ts` 只读 `err.message`。
 - Drizzle 的 `parsers` 不过边界（R11）。`PGliteSharedProxy` 已经只发 `rowMode`。
 
@@ -332,9 +387,9 @@ await new Promise<void>((acquired) => {
 
 - 协议 contract test。
 - `client.ts`：用假 Worker 覆盖请求关联、错误透传、Worker 崩溃后的 reject。
-- `rpc-handler.test.ts`：用假执行器，事务逻辑的用例全部保持绿色。
+- `rpc-handler.test.ts`：`setPGlite` 传只暴露 `query`、`exec` 的包装对象，底下仍是真实 Postgres，事务逻辑的用例全部保持绿色。
 - `lib/database/db.test.ts`：改成断言 Worker 启动与 `setPGlite` 的时序。
-- 跑 `pnpm compile`、`pnpm test`、`pnpm build`（含 SW bundle 检查）。
+- 跑 `pnpm compile`、`pnpm test`、`pnpm build`（含 SW bundle 检查）。`pnpm build` 在隔离副本里跑（R12）。
 
 ### 验收
 
@@ -344,6 +399,8 @@ await new Promise<void>((acquired) => {
 2. 跑一次平台同步。预期：事务写入成功。
 3. 同时跑转录。预期：FFmpeg 不受数据库操作阻塞。
 4. 重载扩展。预期：约 2 秒的锁等待之后恢复，没有 `NoModificationAllowedError`。
+
+临时 profile 的结果见 §4「Step 2 验收」。第 3 步没有真实转录，第 4 步用关闭 Offscreen 和重启浏览器代替，`idb://` 下约 0.8 秒恢复。
 
 ## Step 3 — OPFS 与数据迁移
 
@@ -467,12 +524,8 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 
 ## Step 4 — 收尾
 
-- 更新 `CLAUDE.md`：
-  - 根文件「架构速览」：Offscreen 不再直接持有 PGlite。
-  - `lib/database/CLAUDE.md`：第 3、7、8 行的持有者和启动顺序。
-  - `lib/database/migrations/CLAUDE.md`：第 11、12 行的 30 s 约束和 `idb://` 批量回填说明。
-  - `lib/database/bridges/CLAUDE.md` 与 `lib/offscreen/CLAUDE.md`：Worker 这一跳。
-- 把 §3 里长期有效的约束写进 `lib/database/CLAUDE.md`：R1、R3、R4、R5、R9。R2 已在 Step 1 写入，在 Step 5 移除 `preferIdb` 之前都成立。
+- 更新 `lib/database/migrations/CLAUDE.md` 第 11、12 行的 30 s 约束和 `idb://` 批量回填说明。持有者、启动顺序、Worker 这一跳已随 Step 2 更新。
+- 把 §3 里长期有效的约束写进 `lib/database/CLAUDE.md`：R1、R4、R5、R9。R2、R3 已写入，R2 在 Step 5 移除 `preferIdb` 之前都成立。
 - 新增 `docs/adr/0006`：记录存储后端决定和被否决的方案。
 - 在本文档 §6 写落地记录。
 - 发版按根 `CLAUDE.md`「发布」执行，版本号先递增再打包。
@@ -502,3 +555,4 @@ async function openOpfs(options: PGliteOptions): Promise<PGlite> {
 | Step | 日期 | commit | 备注 |
 |---|---|---|---|
 | 1 | 2026-10-30 | `4976569`、`edc19a7` | 真实库验收 7 项全部通过（§4）。与初稿的差异已写回 Step 1：R2 的判据改为 `PG_VERSION`，trim 失败时中止事务（T6），`errorCauseMessage` 从三处扩到五处。真实库备份在 `C:\Users\18368\Desktop\00_myCode\24_cyberSquirrel\favbase-idb-backup-2026-10-30`，至少保留到 Step 3 验收通过 |
+| 2 | 2026-10-30 | 未提交 | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
