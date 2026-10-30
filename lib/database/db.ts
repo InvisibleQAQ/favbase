@@ -7,21 +7,38 @@ import {
   resetDbState,
   setWorkerClient,
 } from './db-state';
-import { startPGliteWorker } from './worker/client';
+import {
+  PGliteWorkerOpenError,
+  startPGliteWorker,
+  type PGliteWorkerClient,
+  type PGliteWorkerOptions,
+} from './worker/client';
 
 export type { FavbaseDb } from './db-types';
+
+async function startWorker(options: PGliteWorkerOptions): Promise<PGliteWorkerClient> {
+  const client = startPGliteWorker(options);
+  setWorkerClient(client);
+  await client.ready;
+  return client;
+}
+
+async function openLibrary(): Promise<PGliteWorkerClient> {
+  try {
+    return await startWorker({ preferIdb: false });
+  } catch (err) {
+    if (!(err instanceof PGliteWorkerOpenError) || !err.fallback) throw err;
+    console.error(`[database] OPFS ${err.phase} failed, staying on IndexedDB:`, err);
+    return startWorker({ preferIdb: true });
+  }
+}
 
 export function initDbMain(): Promise<void> {
   return initializeWorker(async () => {
     const handler = DatabaseRpcHandler.getInstance();
     handler.startListening(DB_CHANNEL_NAME);
     try {
-      const client = startPGliteWorker();
-      setWorkerClient(client);
-
-      await client.ready;
-
-      handler.setPGlite(client);
+      handler.setPGlite(await openLibrary());
     } catch (err) {
       await handler.stop();
       throw err;

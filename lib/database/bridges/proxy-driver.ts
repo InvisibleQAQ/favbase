@@ -1,5 +1,6 @@
 import type {
   RpcOp,
+  RpcRequest,
   RpcResponse,
   RpcTransport,
   QueryOptions,
@@ -17,11 +18,20 @@ export interface PGliteLike {
 }
 
 const RPC_TIMEOUT_MS = 30_000;
+/** `health` waits out the Worker's open, the one-time OPFS migration included (docs/42 D10). */
+const HEALTH_TIMEOUT_MS = 10 * 60_000;
+const HEALTH_RESEND_MS = 1_000;
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
+  resend?: ReturnType<typeof setInterval>;
+}
+
+function clearWaiterTimers(waiter: PendingRequest): void {
+  clearTimeout(waiter.timer);
+  clearInterval(waiter.resend);
 }
 
 export class PGliteSharedProxy implements PGliteLike {
@@ -133,7 +143,7 @@ export class PGliteSharedProxy implements PGliteLike {
     await this.call('close').catch(() => {});
     this.unsubscribe();
     for (const [id, waiter] of this.pending) {
-      if (waiter.timer) clearTimeout(waiter.timer);
+      clearWaiterTimers(waiter);
       waiter.reject(new Error('Proxy closed'));
       this.pending.delete(id);
     }
@@ -145,6 +155,14 @@ export class PGliteSharedProxy implements PGliteLike {
 
   private call<T>(op: RpcOp, payload?: unknown, transactionId?: string): Promise<T> {
     const id = this.nextId();
+    const timeoutMs = op === 'health' ? HEALTH_TIMEOUT_MS : RPC_TIMEOUT_MS;
+    const request: RpcRequest = {
+      id,
+      op,
+      transactionId,
+      deadlineAt: Date.now() + timeoutMs,
+      payload: serializeForRpc(payload),
+    };
     return new Promise<T>((resolve, reject) => {
       const waiter: PendingRequest = {
         resolve: resolve as (v: unknown) => void,
@@ -152,16 +170,18 @@ export class PGliteSharedProxy implements PGliteLike {
       };
       waiter.timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`RPC timeout (${op}, ${RPC_TIMEOUT_MS}ms)`));
-      }, RPC_TIMEOUT_MS);
+        clearWaiterTimers(waiter);
+        reject(new Error(`RPC timeout (${op}, ${timeoutMs}ms)`));
+      }, timeoutMs);
+      if (op === 'health') {
+        // PortBridge can drop a new port's first message while Offscreen starts, which
+        // would otherwise wait out the whole timeout. The handler drops a copy while the
+        // first is in flight; one that lands after the reply is answered again, and
+        // `onResponse` drops that answer. No other op is safe to send twice.
+        waiter.resend = setInterval(() => this.transport.post(request), HEALTH_RESEND_MS);
+      }
       this.pending.set(id, waiter);
-      this.transport.post({
-        id,
-        op,
-        transactionId,
-        deadlineAt: Date.now() + RPC_TIMEOUT_MS,
-        payload: serializeForRpc(payload),
-      });
+      this.transport.post(request);
     });
   }
 
@@ -169,7 +189,7 @@ export class PGliteSharedProxy implements PGliteLike {
     const waiter = this.pending.get(resp.id);
     if (!waiter) return;
     this.pending.delete(resp.id);
-    if (waiter.timer) clearTimeout(waiter.timer);
+    clearWaiterTimers(waiter);
     if (resp.ok) {
       waiter.resolve(resp.data);
     } else {

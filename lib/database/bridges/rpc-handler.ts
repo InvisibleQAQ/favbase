@@ -104,7 +104,11 @@ export class DatabaseRpcHandler {
     req: RpcRequest,
     port: chrome.runtime.Port,
   ): Promise<void> {
-    if (!this.listening) return;
+    if (!this.listening) {
+      // Silence would leave a page opened after a failed start waiting out `health`.
+      this.sendSafe(port, { id: req.id, ok: false, error: 'DatabaseRpcHandler stopped' });
+      return;
+    }
     const generation = this.generation;
     const inFlight = this.getInFlightRequests(port);
     if (inFlight.has(req.id)) return;

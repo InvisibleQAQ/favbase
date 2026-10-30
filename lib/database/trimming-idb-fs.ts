@@ -101,3 +101,23 @@ export async function isIdbDatabaseInitialized(dataDir: string): Promise<boolean
     db.close();
   }
 }
+
+/** Visits every record, parents first. `path` is relative to the data directory. */
+export async function forEachIdbRecord(
+  dataDir: string,
+  visit: (path: string, record: IdbfsEntry) => Promise<void>,
+): Promise<void> {
+  const name = `/pglite/${dataDir}`;
+  const db = await request(indexedDB.open(name));
+  try {
+    // A fresh transaction per read: one would not outlive the `await` in this loop.
+    const store = () => db.transaction(IDBFS_STORE).objectStore(IDBFS_STORE);
+    const keys = (await request(store().getAllKeys())) as string[];
+    for (const key of keys.sort()) {
+      const record = (await request(store().get(key))) as IdbfsEntry;
+      await visit(key.slice(name.length), record);
+    }
+  } finally {
+    db.close();
+  }
+}

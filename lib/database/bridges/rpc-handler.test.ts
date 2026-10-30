@@ -582,6 +582,81 @@ describe('DatabaseRpcHandler transaction ownership', () => {
     ).resolves.toMatchObject({ rows: [[0]] });
   });
 
+  it('answers what arrives after stop with an error, and runs none of it', async () => {
+    const handler = DatabaseRpcHandler.getInstance();
+    const stopped = { ok: false, error: 'DatabaseRpcHandler stopped' };
+    const client = createClient();
+    await handler.stop();
+    const query = vi.spyOn(pg, 'query');
+    const exec = vi.spyOn(pg, 'exec');
+
+    try {
+      await expect(callRaw(client, { op: 'health' })).resolves.toMatchObject(stopped);
+      await expect(
+        callRaw(client, {
+          op: 'query',
+          payload: {
+            sql: "INSERT INTO transaction_probe (id, value) VALUES (77, 'after-stop')",
+            rowMode: 'array',
+          },
+        }),
+      ).resolves.toMatchObject(stopped);
+      await expect(
+        callRaw(client, { op: 'exec', payload: { sql: 'DELETE FROM transaction_probe' } }),
+      ).resolves.toMatchObject(stopped);
+      await expect(
+        callRaw(client, { op: 'transaction-begin', transactionId: 'after-stop' }),
+      ).resolves.toMatchObject(stopped);
+    } finally {
+      handler.startListening(CHANNEL_NAME);
+      handler.setPGlite(executorOver(pg));
+    }
+
+    // Recovery is what would release a request that was answered but left at the ready gate.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await expect(callRaw(client, { op: 'health' })).resolves.toMatchObject({ ok: true });
+    expect(query).not.toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('holds one answer for copies of a waiting health, and answers a copy landing after it', async () => {
+    const handler = DatabaseRpcHandler.getInstance();
+    const client = createClient();
+    const answers: RpcResponse[] = [];
+    client.transport.subscribe((response) => answers.push(response));
+    const health: RpcRequest = { id: ++rawRequestId, op: 'health' };
+    await handler.stop();
+    handler.startListening(CHANNEL_NAME);
+
+    client.transport.post(health);
+    client.transport.post(health);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(answers).toEqual([]);
+
+    handler.setPGlite(executorOver(pg));
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(answers).toHaveLength(1);
+
+    client.transport.post(health);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    expect(answers[1]).toMatchObject({ id: health.id, ok: true });
+  });
+
+  it('fails a new proxy at once after stop, instead of leaving it on the health timeout', async () => {
+    const handler = DatabaseRpcHandler.getInstance();
+    await handler.stop();
+
+    try {
+      const proxy = new PGliteSharedProxy(createClient().transport);
+
+      await expect(proxy.waitReady).rejects.toThrow('DatabaseRpcHandler stopped');
+    } finally {
+      handler.startListening(CHANNEL_NAME);
+      handler.setPGlite(executorOver(pg));
+    }
+  });
+
   it('rolls back on stop and rejects a begin whose port disconnected before readiness', async () => {
     const handler = DatabaseRpcHandler.getInstance();
     const owner = createClient();

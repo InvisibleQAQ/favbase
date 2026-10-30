@@ -2,7 +2,9 @@ import type { DatabaseExecutor, QueryOptions, QueryResult } from '../bridges/typ
 import {
   decodePGliteWorkerMessage,
   encodePGliteWorkerRequest,
+  type PGliteOpenPhase,
   type PGliteWorkerRequest,
+  type PGliteWorkerStart,
 } from './protocol';
 
 export class PGliteWorkerProtocolError extends Error {
@@ -10,6 +12,23 @@ export class PGliteWorkerProtocolError extends Error {
     super(message);
     this.name = 'PGliteWorkerProtocolError';
   }
+}
+
+export class PGliteWorkerOpenError extends Error {
+  readonly phase: PGliteOpenPhase;
+  /** Whether IndexedDB can still serve this session. Only the Worker knows (docs/42 D8). */
+  readonly fallback: boolean;
+
+  constructor(message: string, phase: PGliteOpenPhase, fallback: boolean) {
+    super(message);
+    this.name = 'PGliteWorkerOpenError';
+    this.phase = phase;
+    this.fallback = fallback;
+  }
+}
+
+export interface PGliteWorkerOptions {
+  preferIdb: boolean;
 }
 
 interface PendingRequest {
@@ -27,7 +46,7 @@ export class PGliteWorkerClient implements DatabaseExecutor {
   private failure: Error | null = null;
   private lastId = 0;
 
-  constructor(worker: Worker) {
+  constructor(worker: Worker, { preferIdb }: PGliteWorkerOptions) {
     this.worker = worker;
     this.ready = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
@@ -42,6 +61,9 @@ export class PGliteWorkerClient implements DatabaseExecutor {
     worker.addEventListener('messageerror', () => {
       this.fail(new PGliteWorkerProtocolError('Undecodable message from the PGlite Worker'));
     });
+
+    const start: PGliteWorkerStart = { type: 'start', preferIdb };
+    worker.postMessage(start);
   }
 
   async query(sql: string, params?: unknown[], options?: QueryOptions): Promise<QueryResult> {
@@ -101,7 +123,7 @@ export class PGliteWorkerClient implements DatabaseExecutor {
 
     if ('type' in message) {
       if (message.type === 'ready') this.resolveReady();
-      else this.fail(new Error(message.error));
+      else this.fail(new PGliteWorkerOpenError(message.error, message.phase, message.fallback));
       return;
     }
 
@@ -123,8 +145,9 @@ export class PGliteWorkerClient implements DatabaseExecutor {
   }
 }
 
-export function startPGliteWorker(): PGliteWorkerClient {
+export function startPGliteWorker(options: PGliteWorkerOptions): PGliteWorkerClient {
   return new PGliteWorkerClient(
     new Worker(new URL('./pglite-worker.ts', import.meta.url), { type: 'module' }),
+    options,
   );
 }

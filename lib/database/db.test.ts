@@ -2,9 +2,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import * as ts from 'typescript';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { stubWorkerGlobal } from '@/tests/fake-worker-support';
+import { stubWorkerGlobal, type FakeWorker } from '@/tests/fake-worker-support';
 
 const mocks = vi.hoisted(() => ({
   startListening: vi.fn(),
@@ -112,13 +112,31 @@ describe('initDbMain', () => {
     const { initDbMain, closeDb } = await import('./db');
 
     const init = initDbMain();
-    workers[0].reply({ type: 'open-failed', error: 'IndexedDB unavailable' });
+    workers[0].reply({
+      type: 'open-failed',
+      phase: 'open',
+      fallback: false,
+      error: 'IndexedDB unavailable',
+    });
 
     await expect(init).rejects.toThrow('IndexedDB unavailable');
     expect(mocks.stop).toHaveBeenCalledOnce();
     expect(mocks.setPGlite).not.toHaveBeenCalled();
     expect(workers[0].terminate).toHaveBeenCalledOnce();
 
+    await closeDb();
+  });
+
+  it('asks the first Worker for OPFS', async () => {
+    const { workers } = stubWorkerGlobal();
+    const { initDbMain, closeDb } = await import('./db');
+
+    const init = initDbMain();
+
+    expect(workers[0].posted).toEqual([{ type: 'start', preferIdb: false }]);
+
+    workers[0].reply({ type: 'ready' });
+    await init;
     await closeDb();
   });
 
@@ -149,6 +167,155 @@ describe('initDbMain', () => {
 
     expect(mocks.stop).toHaveBeenCalledOnce();
     await closeDb();
+  });
+});
+
+describe('initDbMain falling back to IndexedDB (docs/42 D8)', () => {
+  const OPEN_FAILED = { type: 'open-failed', phase: 'copy', error: 'OPFS is full' };
+
+  let logged: MockInstance<typeof console.error>;
+
+  beforeEach(() => {
+    logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    logged.mockRestore();
+  });
+
+  async function failFirstWorker() {
+    const { construct, workers } = stubWorkerGlobal();
+    const { initDbMain, closeDb } = await import('./db');
+    const init = initDbMain();
+
+    workers[0].reply({ ...OPEN_FAILED, fallback: true });
+    await vi.waitFor(() => expect(workers).toHaveLength(2));
+    return { construct, workers, init, closeDb };
+  }
+
+  it('starts a second Worker on IndexedDB and hands that one to the handler', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+
+    expect(workers[0].terminate).toHaveBeenCalledOnce();
+    expect(workers[1].posted).toEqual([{ type: 'start', preferIdb: true }]);
+    expect(mocks.setPGlite).not.toHaveBeenCalled();
+
+    workers[1].reply({ type: 'ready' });
+    await init;
+
+    expect(mocks.setPGlite).toHaveBeenCalledOnce();
+    const [client] = mocks.setPGlite.mock.calls[0] as [{ query(sql: string): Promise<unknown> }];
+    void client.query('SELECT 1').catch(() => {});
+    await vi.waitFor(() => expect(workers[1].posted).toHaveLength(2));
+    expect(workers[0].posted).toHaveLength(1);
+    expect(mocks.stop).not.toHaveBeenCalled();
+
+    await closeDb();
+  });
+
+  it('names the failed phase in the log', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+    workers[1].reply({ type: 'ready' });
+    await init;
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      '[database] OPFS copy failed, staying on IndexedDB:',
+      expect.objectContaining({ message: 'OPFS is full' }),
+    );
+
+    await closeDb();
+  });
+
+  it('stops the handler when the second Worker fails too', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+
+    workers[1].reply({
+      type: 'open-failed',
+      phase: 'open',
+      fallback: false,
+      error: 'IndexedDB unavailable',
+    });
+
+    await expect(init).rejects.toThrow('IndexedDB unavailable');
+    expect(workers).toHaveLength(2);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    expect(mocks.stop).toHaveBeenCalledOnce();
+    expect(mocks.setPGlite).not.toHaveBeenCalled();
+
+    await closeDb();
+  });
+
+  it('does not start a third Worker, whatever the second one says', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+
+    workers[1].reply({ ...OPEN_FAILED, fallback: true });
+
+    await expect(init).rejects.toThrow('OPFS is full');
+    expect(workers).toHaveLength(2);
+    expect(mocks.stop).toHaveBeenCalledOnce();
+
+    await closeDb();
+  });
+
+  it('reaches the second Worker from closeDb', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+    workers[1].reply({ type: 'ready' });
+    await init;
+
+    await closeDb();
+
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+  });
+
+  it('reaches a second Worker that is still opening, so it cannot keep the Web Lock', async () => {
+    const { workers, init, closeDb } = await failFirstWorker();
+
+    await closeDb();
+
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+    await expect(init).rejects.toThrow('terminated');
+    expect(mocks.setPGlite).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (worker: FakeWorker) => void, string]>([
+    [
+      'the Worker says IndexedDB may be stale',
+      (worker) => worker.reply({ ...OPEN_FAILED, fallback: false }),
+      'OPFS is full',
+    ],
+    [
+      'the Worker crashes: nobody knows how far it got',
+      (worker) => worker.dispatch('error', { message: 'Worker blew up' }),
+      'Worker blew up',
+    ],
+    [
+      'the Worker sends something undecodable',
+      (worker) => worker.dispatch('messageerror'),
+      'Undecodable message',
+    ],
+  ])('starts no second Worker when %s', async (_, crash, message) => {
+    const { construct, workers } = stubWorkerGlobal();
+    const { initDbMain, closeDb } = await import('./db');
+
+    const init = initDbMain();
+    crash(workers[0]);
+
+    await expect(init).rejects.toThrow(message);
+    expect(construct).toHaveBeenCalledOnce();
+    expect(mocks.stop).toHaveBeenCalledOnce();
+
+    await closeDb();
+  });
+
+  it('starts no second Worker when closeDb ended the first one', async () => {
+    const { construct } = stubWorkerGlobal();
+    const { initDbMain, closeDb } = await import('./db');
+    const init = initDbMain();
+
+    await closeDb();
+
+    await expect(init).rejects.toThrow('terminated');
+    expect(construct).toHaveBeenCalledOnce();
   });
 });
 
@@ -277,6 +444,7 @@ describe('runtime module graphs (docs/42 Step 2)', () => {
       expect.arrayContaining([
         'lib/database/migrations/index.ts',
         'lib/database/trimming-idb-fs.ts',
+        'lib/database/worker/opfs-storage.ts',
         'lib/database/worker/protocol.ts',
       ]),
     );

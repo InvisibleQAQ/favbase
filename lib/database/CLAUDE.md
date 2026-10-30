@@ -5,13 +5,17 @@
 ## 约束
 
 - `worker/pglite-worker.ts` 是 PGlite 的唯一持有者（单连接模型）。`relaxedDurability` 必须为 `false`：RPC 成功不得早于 strict filesystem flush，别为了性能放宽。
-- `initDbMain()` 先同步 `startListening()`、再启动 Worker、等到 `ready` 才 `setPGlite()` 放行排队请求。顺序反了，调用方 connect 时 listener 还没注册。拿锁、建库、跑迁移都在 Worker 里，Worker 先注册 `message` 监听再发 `ready`。
+- `initDbMain()` 先同步 `startListening()`、再启动 Worker、等到 `ready` 才 `setPGlite()` 放行排队请求。顺序反了，调用方 connect 时 listener 还没注册。
+- 拿锁、选存储、建库、跑迁移都在 Worker 里：它加载时同步监听 `start`（`new Worker` 的 URL 必须静态，带不了参数），开库后先注册请求监听再发 `ready`。
 - Offscreen 的模块图上不得有 PGlite：从 `lib/offscreen/main.ts` 可达的模块（含 `@/` 别名与 barrel）不 value-import `@electric-sql/pglite`、`drizzle-orm/pglite`、`proxy-db.ts`、`trimming-idb-fs.ts`、`migrations/`。`initDbProxy` 因此从 barrel 导出，不经 `db.ts`。守卫：`db.test.ts`。
 - Offscreen 里没有 Drizzle 实例：`initDbMain()` 不产出 `db`，`getDb()` 只在 proxy 端可用。
-- 开库之前先拿 Web Lock（`DB_LOCK_NAME`），持有到 Worker 结束：锁在旧 Worker 死透之后才释放，新 Worker 因此不会和它同时开库（docs/42 R3）。
+- 开库之前先拿 Web Lock（`DB_LOCK_NAME`），持有到 Worker 结束：新 Worker 因此不会和旧 Worker 同时开库。拿到锁不等于句柄全部释放，`removeEntry` 还会被拒绝约 2 秒（docs/42 R3）。
 - Worker 里没有 `chrome.*`，它的模块图上不得出现，也不得 import `db.ts` 或 barrel（docs/42 R10）。守卫：`db.test.ts`。
 - Worker 边界只传 `sql` / `params` / `rowMode`：Drizzle 的 `parsers` 是函数，不能结构化克隆（docs/42 R11）。`rows` 里的 `Date` 能原样过这一跳，到 Chrome Port 才要标记序列化。
-- `PGliteWorkerClient` 的失败是终态，不自动重启：Worker 崩溃、`open-failed`、非法消息之后所有调用立即 reject，直到重载扩展。失败时必须 `terminate`：没死的 Worker 一直占着 Web Lock。
+- `PGliteWorkerClient` 的失败是终态，不自动重启：Worker 崩溃、`open-failed`、非法消息之后所有调用立即 reject。回退是 `initDbMain()` 另起一个 client，不是复活这一个；此外只能重载扩展。失败时必须 `terminate`：没死的 Worker 一直占着 Web Lock。
+- 标记文件写入之后不得回退 `idb://`：新写入只进 OPFS，回退会读到旧数据，写进 IndexedDB 的内容在下次切回 OPFS 后全部不可见（docs/42 D8）。
+- `fallback` 由 Worker 按所处分支决定，client 不做 phase 表：只有确认没有标记之后、写完标记之前才是 `true`。读不了标记时不知道库在哪，写标记失败而文件删不掉时下次启动会切到 OPFS，这两种都是 `false`。
+- 只有 `open-failed` 带 `fallback: true` 时 `initDbMain()` 才起第二个 Worker（`preferIdb: true`）。Worker 崩溃不回退：Offscreen 不知道它走到了哪一步。
 - 解码失败的 Worker 消息要让 client 失败，不能丢弃；请求发出前要过 encoder：两种情况都会留下永远等不到响应的请求，而 `rpc-handler` 的 drain loop 在 `await query` 上没有超时，全部数据库请求都会排在它后面。
 - 给 `PGlite.create` 传 `fs` 实例之前，initdb 的结果必须已经落盘，判据是 `isIdbDatabaseInitialized`（`PG_VERSION` 记录），不是数据库存在：PGlite 的 initdb 分支会重新 `init` 同一个 `fs`，之后的写入当次成功、重开后消失（docs/42 R2）。所以全新库先用 `DB_DATA_DIR` 字符串建库并关闭。
 - `TrimmingIdbFs` 不能换回 `idb://` 字符串打开：MEMFS 的 1.125 倍扩容空间会算进 IndexedDB 单条记录，单文件上限从 127 MiB 降到 112.9 MiB（docs/42 §0）。它包的是 Emscripten 内部的 `IDBFS.storeRemoteEntry`，升级 PGlite 时的守卫是 `trimming-idb-fs.test.ts`。

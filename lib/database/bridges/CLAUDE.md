@@ -15,10 +15,13 @@ PGlite 的 RPC 桥：调用端 `PGliteSharedProxy` 经 Chrome Port 把执行请�
 - 过期或非法 deadline 的 commit / rollback 请求，先 server 侧 rollback 再拒绝。
 - ready gate 等待期间断开的 port，恢复后必须拒绝，不能执行迟到的 `transaction-begin`。
 - `stop()` 拒绝队列里的请求，并等 owner 的 rollback 完成。
+- `stop()` 之后到达的请求立即回 `DatabaseRpcHandler stopped`，不碰 PGlite，也不能静默丢弃：`health` 的超时是 10 分钟。
 
 ## 坑
 
 - Chrome Port 传不了 `Date`：进出 Port 的数据一律经 `serialization.ts` 的标记序列化。
+- `health` 是唯一会重发的 op：同一个 id、同一个 `deadlineAt`，每秒一次。`port-bridge.ts` 在 `ensureOffscreen()` 之后才挂 `onMessage`，Offscreen 还不存在时首条消息会丢（docs/42 §4），不重发就要白等完 10 分钟超时。其他 op 不幂等（见下面的已知缺口），不能照搬。
+- `health` 的副本可能被答两次：in-flight 检查只挡住等待中的副本，回复之后才到的会再答一次，proxy 的 `onResponse` 找不到 waiter 就丢掉。
 - 已知缺口：页面端口上不带 `transactionId` 的请求可能执行两次。扩展页的 `chrome.runtime.connect` 同时到达 SW 中继和这里的 `onConnect`（docs/42 §4）。新写操作要放进事务或写成幂等，别依赖「只执行一次」。
 
 守卫：`rpc-handler.test.ts`。

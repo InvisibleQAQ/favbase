@@ -3,7 +3,12 @@ import { PGlite } from '@electric-sql/pglite';
 
 import { stubIndexedDb } from '@/tests/indexed-db-stub-support';
 
-import { isIdbDatabaseInitialized, TrimmingIdbFs, trimFileEntry } from './trimming-idb-fs';
+import {
+  forEachIdbRecord,
+  isIdbDatabaseInitialized,
+  TrimmingIdbFs,
+  trimFileEntry,
+} from './trimming-idb-fs';
 
 function viewWithSpareCapacity(): Uint8Array {
   const buffer = new Uint8Array(16);
@@ -178,6 +183,70 @@ describe('isIdbDatabaseInitialized', () => {
     const { close } = stubIndexedDb({ [name]: [] });
 
     await expect(isIdbDatabaseInitialized('favbase')).resolves.toBe(false);
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('forEachIdbRecord', () => {
+  const name = '/pglite/favbase';
+  const directory = { timestamp: new Date(0), mode: 16877 };
+  const file = { timestamp: new Date(1), mode: 33188, contents: new Uint8Array([1]) };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('visits each record by its path under the data directory, parents first', async () => {
+    const childKey = `${name}/base/1`;
+    const parentKey = `${name}/base`;
+    stubIndexedDb({ [name]: [childKey, parentKey] }, { [childKey]: file, [parentKey]: directory });
+    const visited: [string, unknown][] = [];
+
+    await forEachIdbRecord('favbase', async (path, record) => {
+      visited.push([path, record]);
+    });
+
+    expect(visited).toEqual([
+      ['/base', directory],
+      ['/base/1', file],
+    ]);
+  });
+
+  it('opens a fresh transaction for each read, because the visitor awaits in between', async () => {
+    const keys = [`${name}/a`, `${name}/b`, `${name}/c`];
+    const { transaction } = stubIndexedDb(
+      { [name]: keys },
+      Object.fromEntries(keys.map((key) => [key, file])),
+    );
+
+    await forEachIdbRecord('favbase', async () => {});
+
+    expect(transaction).toHaveBeenCalledTimes(keys.length + 1);
+  });
+
+  it('waits for each visit before it reads the next record', async () => {
+    const keys = [`${name}/a`, `${name}/b`];
+    stubIndexedDb({ [name]: keys }, Object.fromEntries(keys.map((key) => [key, file])));
+    const order: string[] = [];
+
+    await forEachIdbRecord('favbase', async (path) => {
+      order.push(`start ${path}`);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      order.push(`end ${path}`);
+    });
+
+    expect(order).toEqual(['start /a', 'end /a', 'start /b', 'end /b']);
+  });
+
+  it('closes the database, and passes on the failure, when a visit fails', async () => {
+    const key = `${name}/a`;
+    const { close } = stubIndexedDb({ [name]: [key] }, { [key]: file });
+    const failure = new Error('copy failed');
+
+    await expect(
+      forEachIdbRecord('favbase', () => Promise.reject(failure)),
+    ).rejects.toBe(failure);
+
     expect(close).toHaveBeenCalledOnce();
   });
 });

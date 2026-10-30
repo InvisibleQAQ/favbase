@@ -4,7 +4,7 @@ import { segmentWords, TEXT_SEARCH_CONFIG } from '../text-search';
 /**
  * Chunks segmented and inserted per backfill statement. Large on purpose: on
  * an IndexedDB data dir every statement ends in a filesystem sync, and the
- * backfill has to finish inside the clients' 30 s `health` RPC timeout
+ * backfill has to finish inside the clients' `health` RPC timeout
  * (`bridges/proxy-driver.ts`). 20k chunks in Chrome: 6.9 s at 2000 per batch,
  * 11.9 s at 500.
  */
