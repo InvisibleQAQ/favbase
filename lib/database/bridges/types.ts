@@ -15,6 +15,12 @@ export interface QueryResult<R = unknown> {
   affectedRows?: number;
 }
 
+/** All `DatabaseRpcHandler` needs from a session. `PGlite` satisfies it structurally. */
+export interface DatabaseExecutor {
+  query(sql: string, params?: unknown[], options?: QueryOptions): Promise<QueryResult>;
+  exec(sql: string): Promise<unknown>;
+}
+
 export type RpcOp =
   | 'health'
   | 'query'

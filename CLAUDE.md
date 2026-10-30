@@ -27,7 +27,7 @@
 - WXT 0.20（Vite）+ React 19 + TypeScript 5.9。改 WXT 的配置或 API 之前，先用 context7 查 WXT 文档。
 - 运行时与入口：
   - Background SW：`entrypoints/background.ts` → `lib/background/`
-  - Offscreen Document（PGlite 的持有者，兼 FFmpeg）：`entrypoints/offscreen.html` → `lib/offscreen/`
+  - Offscreen Document（Database RPC handler，经 dedicated Worker 用 PGlite，兼 FFmpeg）：`entrypoints/offscreen.html` → `lib/offscreen/`；Worker 入口 `lib/database/worker/pglite-worker.ts`
   - Extension Page `app.html`：`entrypoints/app/`；首装引导 `welcome.html`：`entrypoints/welcome/`；Popup 只是打开 app.html 的跳板
   - B站视频页：Content Script（Shadow DOM）`entrypoints/bilibili-video.content/`，Main World 注入 `entrypoints/bilibili-inject.content.ts` → `lib/bilibili/inject/`
 - 存储：WXT `storage.defineItem`（设置、缓存）+ PGlite / Drizzle / pgvector（知识库）。

@@ -1,6 +1,6 @@
 # Database Migrations
 
-自定义迁移系统（不是 drizzle-kit）：`_migrations` 表追踪版本，脚本直接写 SQL，`runMigrations(pg)` 在 `initDbMain()` 内自动执行。
+自定义迁移系统（不是 drizzle-kit）：`_migrations` 表追踪版本，脚本直接写 SQL，`runMigrations(pg)` 在 Worker 开库之后自动执行（`../worker/pglite-worker.ts`）。
 
 ## 约束
 

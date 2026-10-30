@@ -1,10 +1,10 @@
 # lib/offscreen
 
-Offscreen Document 的协议、生命周期与两个子系统：FFmpeg WASM 音频分块 + PGlite 数据库持有者。
+Offscreen Document 的协议、生命周期与两个子系统：FFmpeg WASM 音频分块 + 数据库（Database RPC handler 留在这里，PGlite 在它启动的 Worker 里）。
 
 ## 约束
 
-- Document 常驻、不销毁：PGlite 住在里面。所有需要它的调用点（FFmpeg 分块、PGlite RPC）都经 `lifecycle.ts` 的 `ensure()`，不要自己 `chrome.offscreen.createDocument`——`ensure()` 带 in-flight 守卫，防并发重复创建。
+- Document 常驻、不销毁：PGlite 的 Worker 是它启动的，随它一起死。所有需要它的调用点（FFmpeg 分块、PGlite RPC）都经 `lifecycle.ts` 的 `ensure()`，不要自己 `chrome.offscreen.createDocument`——`ensure()` 带 in-flight 守卫，防并发重复创建。
 - `db-subsystem.start()` 必须在 document 加载时同步调用：`initDbMain()` 在首个 await 之前同步注册 port RPC listener，晚了 ready-gate 的时序就破了。
 - 两个子系统零相互 import、各自持有状态，一个挂了不影响另一个。两套 IPC 也完全隔离：FFmpeg 走 `chrome.runtime.onMessage`（request / response），PGlite 走 `chrome.runtime.onConnect` 的 port RPC（归 `lib/database/bridges/`）。不要把 DB 消息并进 `protocol.ts`。
 - Background 只经 `client.ts` 的 typed client 发请求，禁止直接 `chrome.runtime.sendMessage` 或对返回值做类型断言。新消息要同时注册 request / response schema、dispatcher 路由和 contract test。

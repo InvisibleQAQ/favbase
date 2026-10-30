@@ -67,6 +67,12 @@ describe('Agent Bridge background bundle contract', () => {
     expect(proxy).not.toContain("from './db'");
   });
 
+  // Every `getDb` reader on this graph lands here, so one value import is one
+  // hop toward the Worker client (`new Worker(...)`) and the handler.
+  it('keeps db-state, the state owner on this graph, free of value imports', () => {
+    expect(moduleSpecifiers('lib/database/db-state.ts').filter(({ typeOnly }) => !typeOnly)).toEqual([]);
+  });
+
   it('reaches the tag query leaf statically, without the tagging or database barrels', () => {
     const tools = source('lib/chat/tools.ts');
     const tagQueries = source('lib/tagging/tag-queries.ts');
@@ -124,7 +130,7 @@ describe('Agent Bridge background bundle contract', () => {
     expect(tools).toContain("from '@/lib/collections/configuration-blockers'");
     expect(tools).not.toMatch(/^import\s+[^;]*from ['"]@\/lib\/collections['"];?$/m);
     // The readers themselves are the other half: a `getDb` value import from
-    // the database barrel re-exports `./db`, which value-imports PGlite.
+    // the database barrel re-exports `./proxy-db`, which value-imports PGlite.
     expect(coverage).toContain("import { getDb } from '@/lib/database/db-state'");
     expect(coverage).not.toMatch(/^import\s+(?!type\s)[^;]*from ['"]@\/lib\/database['"];?$/m);
   });

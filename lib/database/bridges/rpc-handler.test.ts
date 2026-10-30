@@ -9,7 +9,7 @@ import * as schema from '@/lib/database/schema';
 import { runMigrations } from '@/lib/database/migrations';
 import type { FavbaseDb } from '@/lib/database';
 import { replaceItemChunks } from '@/lib/embedding/vector-store';
-import type { RpcRequest, RpcResponse, RpcTransport } from './types';
+import type { DatabaseExecutor, RpcRequest, RpcResponse, RpcTransport } from './types';
 import { PGliteSharedProxy } from './proxy-driver';
 import { DatabaseRpcHandler } from './rpc-handler';
 
@@ -32,6 +32,14 @@ describe('DatabaseRpcHandler transaction ownership', () => {
   let dbB: FavbaseDb;
 
   let rawRequestId = 8_000_000_000_000_000;
+
+  /** The handler's seam over real Postgres. Delegates per call so `rejectAfterRunning` spies apply. */
+  function executorOver(session: DatabaseExecutor): DatabaseExecutor {
+    return {
+      query: (sql, params, options) => session.query(sql, params, options),
+      exec: (sql) => session.exec(sql),
+    };
+  }
 
   function createClient(): TestRpcClient {
     let requestListener: PortMessageListener | null = null;
@@ -137,7 +145,7 @@ describe('DatabaseRpcHandler transaction ownership', () => {
           UNIQUE (value) DEFERRABLE INITIALLY DEFERRED
       );
     `);
-    handler.setPGlite(pg);
+    handler.setPGlite(executorOver(pg));
 
     proxyA = new PGliteSharedProxy(createClient().transport);
     proxyB = new PGliteSharedProxy(createClient().transport);
@@ -617,7 +625,7 @@ describe('DatabaseRpcHandler transaction ownership', () => {
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     disconnected.disconnect();
-    handler.setPGlite(pg);
+    handler.setPGlite(executorOver(pg));
 
     const lateResponse = await lateBegin;
     if (lateResponse.ok) {

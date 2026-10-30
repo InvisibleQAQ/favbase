@@ -1,5 +1,4 @@
-import type { PGlite } from '@electric-sql/pglite';
-import type { RpcRequest, RpcResponse, QueryPayload, ExecPayload } from './types';
+import type { DatabaseExecutor, RpcRequest, RpcResponse, QueryPayload, ExecPayload } from './types';
 import { serializeForRpc, deserializeFromRpc } from './serialization';
 
 interface TransactionOwner {
@@ -21,7 +20,7 @@ const MAX_FINISHED_TRANSACTION_IDS = 1_024;
 
 export class DatabaseRpcHandler {
   private static instance: DatabaseRpcHandler | null = null;
-  private pglite: PGlite | null = null;
+  private pglite: DatabaseExecutor | null = null;
   private listening = false;
   private listenerRegistered = false;
   private inFlightByPort = new WeakMap<chrome.runtime.Port, Set<number>>();
@@ -64,7 +63,7 @@ export class DatabaseRpcHandler {
     });
   }
 
-  setPGlite(pg: PGlite): void {
+  setPGlite(pg: DatabaseExecutor): void {
     this.pglite = pg;
     this.resolvePgliteReady();
   }

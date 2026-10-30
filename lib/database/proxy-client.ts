@@ -2,7 +2,7 @@ import { DB_CHANNEL_NAME } from './constants';
 import { createChromePortTransport } from './bridges/chrome-port-rpc';
 import { PGliteSharedProxy } from './bridges/proxy-driver';
 
-/** Create one ready RPC client for the Offscreen-owned PGlite instance. */
+/** Create one ready RPC client for Offscreen's `DatabaseRpcHandler`. */
 export async function createDbProxyClient(
   ensureOffscreen?: () => Promise<void>,
 ): Promise<PGliteSharedProxy> {

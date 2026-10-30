@@ -1,6 +1,6 @@
 # Database Bridges
 
-PGlite 的 RPC 桥：调用端 `PGliteSharedProxy` 经 Chrome Port 把执行请求发给 Offscreen 的 `DatabaseRpcHandler`，后者是 PGlite session 的事务 owner。
+PGlite 的 RPC 桥：调用端 `PGliteSharedProxy` 经 Chrome Port 把执行请求发给 Offscreen 的 `DatabaseRpcHandler`，后者是 PGlite session 的事务 owner，再经 `../worker/client.ts` 把语句发进 Worker。handler 持有的是只有 `query` / `exec` 的 `DatabaseExecutor`，不是 PGlite 实例。
 
 ## 事务约束
 
@@ -19,5 +19,6 @@ PGlite 的 RPC 桥：调用端 `PGliteSharedProxy` 经 Chrome Port 把执行请�
 ## 坑
 
 - Chrome Port 传不了 `Date`：进出 Port 的数据一律经 `serialization.ts` 的标记序列化。
+- 已知缺口：页面端口上不带 `transactionId` 的请求可能执行两次。扩展页的 `chrome.runtime.connect` 同时到达 SW 中继和这里的 `onConnect`（docs/42 §4）。新写操作要放进事务或写成幂等，别依赖「只执行一次」。
 
 守卫：`rpc-handler.test.ts`。
