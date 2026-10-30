@@ -287,13 +287,14 @@ export class DatabaseRpcHandler {
     }
 
     const pg = this.pglite!;
-    await pg.query('BEGIN');
     try {
+      await pg.query('BEGIN');
       this.assertRequestContext(port, generation);
     } catch (error) {
+      // PGlite syncs after every statement: BEGIN can take effect and still reject.
       try {
         await pg.query('ROLLBACK');
-      } catch { /* preserve the lifecycle error */ }
+      } catch { /* preserve the original error */ }
       throw error;
     }
     this.transactionOwner = { id: transactionId, port };

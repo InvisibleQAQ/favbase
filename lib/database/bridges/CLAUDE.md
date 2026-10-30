@@ -10,6 +10,7 @@ PGlite 的 RPC 桥：调用端 `PGliteSharedProxy` 经 Chrome Port 把执行请�
 - 调用端的 mutex 只保证同一个 proxy 内串行，不是跨 app context 的正确性边界。全局隔离只能在 Offscreen handler 做。
 - 事务进行中：owner 的请求执行，其他 port 的请求排队，identity 不对的请求拒绝。
 - commit、rollback、owning port 断开都必须释放 owner；port 断开时先在 server 侧 rollback。
+- `BEGIN` 可能已经生效却 reject：PGlite 每条语句后都同步，失败的是同步。`beginTransaction` 的任何失败都要补 `ROLLBACK`，否则 session 留在无主事务块里，之后所有语句都跑在里面（docs/42 §0）。
 - client 超时后请求仍可能留在 server 队列。handler 必须在触碰 PGlite 之前校验 `deadlineAt`，迟到的 BEGIN 或写请求不得执行。
 - 过期或非法 deadline 的 commit / rollback 请求，先 server 侧 rollback 再拒绝。
 - ready gate 等待期间断开的 port，恢复后必须拒绝，不能执行迟到的 `transaction-begin`。

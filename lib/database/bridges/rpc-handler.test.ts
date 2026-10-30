@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { uuid_ossp } from '@electric-sql/pglite/contrib/uuid_ossp';
@@ -93,6 +93,23 @@ describe('DatabaseRpcHandler transaction ownership', () => {
       client.transport.post({ ...request, id });
     });
   }
+
+  /** Each listed statement runs inside Postgres; only its post-statement sync rejects. */
+  function rejectAfterRunning(failures: Partial<Record<string, Error>>) {
+    const query = pg.query.bind(pg);
+    return vi.spyOn(pg, 'query').mockImplementation((async (
+      ...args: Parameters<typeof query>
+    ) => {
+      const result = await query(...args);
+      const failure = failures[args[0]];
+      if (failure) throw failure;
+      return result;
+    }) as typeof pg.query);
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   beforeAll(async () => {
     vi.stubGlobal('chrome', {
@@ -398,6 +415,52 @@ describe('DatabaseRpcHandler transaction ownership', () => {
         payload: { sql: 'SELECT 1', rowMode: 'array' },
       }),
     ).resolves.toMatchObject({ ok: true, data: { rows: [[1]] } });
+    client.disconnect();
+  });
+
+  it('rolls back a BEGIN that took effect before its sync rejected', async () => {
+    const client = createClient();
+    const syncFailure = new Error('The serialized keys and/or value are too large');
+    const query = rejectAfterRunning({ BEGIN: syncFailure });
+
+    await expect(
+      callRaw(client, { op: 'transaction-begin', transactionId: 'begin-sync-failed' }),
+    ).resolves.toMatchObject({ ok: false, error: syncFailure.message });
+
+    expect(query.mock.calls.map(([sql]) => sql)).toEqual(['BEGIN', 'ROLLBACK']);
+    query.mockRestore();
+    expect(pg.isInTransaction()).toBe(false);
+
+    await expect(
+      callRaw(client, {
+        op: 'query',
+        payload: { sql: 'SELECT 1', rowMode: 'array' },
+      }),
+    ).resolves.toMatchObject({ ok: true, data: { rows: [[1]] } });
+    await expect(
+      callRaw(client, { op: 'transaction-begin', transactionId: 'after-failed-begin' }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      callRaw(client, { op: 'transaction-commit', transactionId: 'after-failed-begin' }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(pg.isInTransaction()).toBe(false);
+
+    client.disconnect();
+  });
+
+  it('keeps the BEGIN error when the rollback after it rejects too', async () => {
+    const client = createClient();
+    const query = rejectAfterRunning({
+      BEGIN: new Error('begin sync failed'),
+      ROLLBACK: new Error('rollback sync failed'),
+    });
+
+    await expect(
+      callRaw(client, { op: 'transaction-begin', transactionId: 'rollback-sync-failed' }),
+    ).resolves.toMatchObject({ ok: false, error: 'begin sync failed' });
+
+    query.mockRestore();
+    expect(pg.isInTransaction()).toBe(false);
     client.disconnect();
   });
 

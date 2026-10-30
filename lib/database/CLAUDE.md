@@ -6,6 +6,8 @@ Offscreen Document 持有唯一的 PGlite；app.html 经 3-hop Port 中继（app
 
 - Offscreen 是 PGlite 的唯一持有者（单连接模型）。`relaxedDurability` 必须为 `false`：RPC 成功不得早于 strict filesystem flush，别为了性能放宽。
 - `initDbMain()` 先同步 `startListening()`、再异步建库跑迁移、最后 `setPGlite()` 放行排队请求。顺序反了，调用方 connect 时 listener 还没注册。
+- 给 `PGlite.create` 传 `fs` 实例之前，initdb 的结果必须已经落盘，判据是 `isIdbDatabaseInitialized`（`PG_VERSION` 记录），不是数据库存在：PGlite 的 initdb 分支会重新 `init` 同一个 `fs`，之后的写入当次成功、重开后消失（docs/42 R2）。所以全新库先用 `DB_DATA_DIR` 字符串建库并关闭。
+- `TrimmingIdbFs` 不能换回 `idb://` 字符串打开：MEMFS 的 1.125 倍扩容空间会算进 IndexedDB 单条记录，单文件上限从 127 MiB 降到 112.9 MiB（docs/42 §0）。它包的是 Emscripten 内部的 `IDBFS.storeRemoteEntry`，升级 PGlite 时的守卫是 `trimming-idb-fs.test.ts`。
 - Background SW 禁止 value-import `db.ts` / `proxy-db.ts` / `index.ts`：完整 PGlite 会进 `background.js`。SW 只用 `read-proxy-db.ts`。
 - SW 可达的 lib 模块取 schema 走 `@/lib/database/schema`、取 `getDb` 走 `db-state`，对 barrel 只许 `import type`。守卫：`tests/agent-bridge-background-bundle-contract.test.ts`、`scripts/check-background-bundle.mjs`。
 - `read-proxy-db.ts`（`drizzle-orm/pg-proxy`）只读、不支持事务，禁止给 app 写路径用。它刻意保留 PGlite 的 `db.execute().rows` 形状（pg-proxy 默认会解包），因为共享的 Chat 检索读 `.rows`。
