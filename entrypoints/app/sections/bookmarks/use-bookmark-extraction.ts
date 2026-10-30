@@ -14,6 +14,7 @@ import {
 } from '../../hooks/background-jobs-store';
 import { jobPlatformForCollection } from '../../hooks/collection-job-platform';
 import { enqueueCollectionProcessingItem } from '../../hooks/collection-processing-jobs';
+import { errorCauseMessage } from '../../utils/error-cause-message';
 
 const PLATFORM = 'bookmarks';
 const JOB_PLATFORM = jobPlatformForCollection(PLATFORM);
@@ -110,7 +111,7 @@ export function useBookmarkExtraction(refreshKey?: unknown): BookmarkExtractionS
         console.error('[bookmarks] pending extraction count failed:', err);
         if (!cancelled) {
           setPendingCount(null);
-          setPendingCountError(err instanceof Error ? err.message : String(err));
+          setPendingCountError(errorCauseMessage(err));
         }
       });
     return () => {

@@ -4,6 +4,7 @@ import { initDbProxy } from '@/lib/database';
 import { getPlatformLastSyncedAt } from '@/lib/database/collection-queries';
 import type { CollectionPlatform, CooperativeCheckpoint } from '@/lib/collections';
 
+import { errorCauseMessage } from '../utils/error-cause-message';
 import { startJob, useJob, type BackgroundJob } from './background-jobs-store';
 import { classifyCollectionSyncError, type CollectionSyncError } from './collection-sync-error';
 
@@ -217,8 +218,9 @@ export function useCollectionLibrary<TItem, TFacet, TProgress>(
         setItems(result.rows);
         setTotal(result.total);
       } catch (err) {
+        console.error(`[${jobPlatform}] query failed:`, err);
         if (cancelled) return;
-        setQueryError(err instanceof Error ? err.message : 'Query failed');
+        setQueryError(errorCauseMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
       }

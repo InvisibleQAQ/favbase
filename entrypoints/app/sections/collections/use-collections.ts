@@ -12,6 +12,7 @@ import { initDbProxy } from '@/lib/database';
 import { onDomainEvent } from '@/lib/events';
 import { getAllUsedTags, type UsedTag } from '@/lib/tagging';
 import { SEARCH_DEBOUNCE_MS } from '../../hooks/use-collection-library';
+import { errorCauseMessage } from '../../utils/error-cause-message';
 import {
   resolveCollectionTagFilter,
   updateCollectionTagParams,
@@ -118,8 +119,9 @@ export function useCollections(): UseCollectionsReturn {
         setItems(result.rows);
         setTotal(result.total);
       } catch (err) {
+        console.error('[collections] query failed:', err);
         if (cancelled) return;
-        setQueryError(err instanceof Error ? err.message : 'Query failed');
+        setQueryError(errorCauseMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
       }

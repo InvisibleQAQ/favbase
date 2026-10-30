@@ -9,6 +9,7 @@ import {
 import { initDbProxy } from '@/lib/database';
 import { onDomainEvent } from '@/lib/events';
 
+import { errorCauseMessage } from '../utils/error-cause-message';
 import type { ProcessingCoverageStatus } from './pipeline-segments';
 
 const EVENT_REFRESH_DEBOUNCE_MS = 100;
@@ -70,7 +71,7 @@ export function useProcessingCoverage(
       .catch((err: unknown) => {
         console.error(`[processing-coverage] ${platform} load failed:`, err);
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorCauseMessage(err));
           setStatus('error');
         }
       });

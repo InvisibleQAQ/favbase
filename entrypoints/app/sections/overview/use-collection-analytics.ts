@@ -9,6 +9,8 @@ import {
 import { initDbProxy } from '@/lib/database';
 import { onDomainEvent } from '@/lib/events';
 
+import { errorCauseMessage } from '../../utils/error-cause-message';
+
 export interface UseCollectionAnalyticsReturn {
   snapshot: CollectionAnalyticsSnapshot | null;
   loading: boolean;
@@ -64,8 +66,9 @@ export function useCollectionAnalytics(): UseCollectionAnalyticsReturn {
           initializedSelection.current = true;
         }
       } catch (err) {
+        console.error('[analytics] load failed:', err);
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorCauseMessage(err));
         }
       } finally {
         if (!cancelled) setLoading(false);
