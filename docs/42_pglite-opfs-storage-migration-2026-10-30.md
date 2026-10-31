@@ -735,7 +735,7 @@ await navigator.locks.request('favbase-pglite', async () => {
 
 警告：这份代码在主 checkout 构建并重载之后，会删除真实库的 IndexedDB 副本（R12、R13）。
 
-2026-10-31 08:32:30（UTC）起，真实扩展上已经没有这个副本：扩展被卸载后重装（`Secure Preferences` 的 `first_install_time` 是这一秒），OPFS 库和 IndexedDB 旧库一起被清空，新库的标记是 `migratedFrom: null`。原因没有确认：代码里没有卸载调用，`.output/chrome-mv3` 的构建文件没有变化。上面的警告只对还留着旧库的安装成立。备份位置见 §6 第 1 行。
+2026-10-31 08:32:30（UTC）起，真实扩展上已经没有这个副本：用户手动卸载后重装（`Secure Preferences` 的 `first_install_time` 是这一秒），OPFS 库和 IndexedDB 旧库一起被清空，新库的标记是 `migratedFrom: null`。上面的警告只对还留着旧库的安装成立。备份位置见 §6 第 1 行。
 
 ### 前置条件
 
