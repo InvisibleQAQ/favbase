@@ -1,5 +1,6 @@
 import type { RpcRequest, RpcResponse, RpcTransport } from './types';
 import { serializeForRpc } from './serialization';
+import { createConnectionPortName } from './connection-port';
 
 interface ChromePortTransportOptions {
   channelName: string;
@@ -20,6 +21,8 @@ export async function createChromePortTransport(
   let backoff = INITIAL_BACKOFF_MS;
   let connectTime = 0;
   let disposed = false;
+  let connecting: Promise<void> | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
   const subscribers = new Set<(msg: RpcResponse) => void>();
   const queue: RpcRequest[] = [];
 
@@ -44,22 +47,38 @@ export async function createChromePortTransport(
     if (disposed) return;
     const wasStable = Date.now() - connectTime > STABLE_THRESHOLD_MS;
     if (wasStable) backoff = INITIAL_BACKOFF_MS;
-    setTimeout(connect, backoff);
+    scheduleConnect();
+  }
+
+  function scheduleConnect(): void {
+    if (disposed || retry !== null) return;
+    retry = setTimeout(() => {
+      retry = null;
+      void connect();
+    }, backoff);
     backoff = Math.min(backoff * BACKOFF_FACTOR, MAX_BACKOFF_MS);
   }
 
-  async function connect(): Promise<void> {
-    if (disposed || port) return;
+  function connect(): Promise<void> {
+    if (disposed || port || retry !== null) return Promise.resolve();
+    connecting ??= openPort().finally(() => {
+      connecting = null;
+    });
+    return connecting;
+  }
+
+  async function openPort(): Promise<void> {
     try {
       if (ensureOffscreen) await ensureOffscreen();
-      const p = chrome.runtime.connect({ name: channelName });
+      if (disposed) return;
+      const p = chrome.runtime.connect({ name: createConnectionPortName(channelName) });
       p.onMessage.addListener(handleMessage);
       p.onDisconnect.addListener(handleDisconnect);
       port = p;
       connectTime = Date.now();
       flushQueue();
     } catch {
-      if (!disposed) setTimeout(connect, backoff);
+      scheduleConnect();
     }
   }
 

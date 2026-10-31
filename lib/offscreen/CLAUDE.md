@@ -30,4 +30,5 @@ Offscreen Document 的协议、生命周期与两个子系统：FFmpeg WASM 音�
 ## 坑
 
 - FFmpeg 实例不可并发：`prepare()` / `transcribe()` 导出即经 `withFfmpegLock` 串行。操作失败要 `resetFFmpeg()` 回到 `pending`，否则坏掉的实例会污染后续任务。
+- `ffmpeg.writeFile` 把 `data.buffer` 转移给 FFmpeg 的 Worker，调用方的缓冲区被 detach。一律经 `writeCopy` 写入：缩块重试要再写同一份字节，ffprobe 之后 `sourceBytes` 也还要用（docs/42 §4）。
 - FFmpeg core 从 `public/ffmpeg/` 本地加载。升级 `@ffmpeg/core`（`package.json` 钉死精确版本）要同步替换这两个文件。

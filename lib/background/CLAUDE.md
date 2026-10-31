@@ -18,6 +18,7 @@ Background Service Worker 的消息层：typed 消息协议与路由、各领域
 - 未知 type、非法字段、错误 sender 一律静默拒绝。envelope 的 `channel` / `protocolVersion` 是可选的兼容元数据，不带它们的旧消息仍要接受。
 - `TRANSCRIBE_AUDIO` 成功响应里的 `data.videoId` 必填：它是请求 videoId 的回声，消费方落库前据此拒收不属于自己的字幕。改成可选等于闸门永远放行。
 - Database Port RPC 走 `port-bridge.ts`，不并入本消息协议（`lib/database/bridges/CLAUDE.md`）。
+- `port-bridge.ts` 在 `onConnect` 里同步接住消息，中继建好后按序转发：监听晚挂的话，Offscreen 不存在时页面的首条消息直接丢。中继端口沿用页面端口的名字，handler 靠它认出同一次连接，Offscreen 已在时这条中继不被服务，这是正常状态。守卫：`port-bridge.test.ts`。
 
 ## Handler
 

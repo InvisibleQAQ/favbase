@@ -112,6 +112,11 @@ function getFFmpeg(): Promise<FFmpeg> {
   return ffmpegPromise;
 }
 
+/** `writeFile` transfers the buffer to FFmpeg's Worker, which detaches the caller's copy. */
+function writeCopy(ffmpeg: FFmpeg, name: string, bytes: Uint8Array): Promise<boolean> {
+  return ffmpeg.writeFile(name, bytes.slice());
+}
+
 async function fetchAudioBytes(url: string): Promise<ArrayBuffer> {
   let res: Response;
   try {
@@ -162,7 +167,7 @@ async function probeAudioDurationWithFFmpeg(ffmpeg: FFmpeg, audioBytes: Uint8Arr
   const probeName = `probe_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.m4a`;
   const outputName = `${probeName}.duration.txt`;
   try {
-    await ffmpeg.writeFile(probeName, audioBytes);
+    await writeCopy(ffmpeg, probeName, audioBytes);
     await (ffmpeg as any).ffprobe([
       '-v', 'error',
       '-show_entries', 'format=duration',
@@ -190,7 +195,7 @@ async function splitAudioIntoChunks(
   const inputName = 'input.m4a';
 
   try {
-    await ffmpeg.writeFile(inputName, audioBytes);
+    await writeCopy(ffmpeg, inputName, audioBytes);
 
     const results: { bytes: Uint8Array; plan: ChunkPlan }[] = [];
 

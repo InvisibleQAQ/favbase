@@ -114,6 +114,17 @@ describe('Agent Bridge background bundle contract', () => {
     }
   });
 
+  // The port-name helpers are on this graph twice: the bridge's channel filter
+  // and the read proxy's transport. Offscreen and the page load them too, so
+  // the bridge takes the leaf rather than `rpc-handler.ts`, whose class name is
+  // one of the markers `scripts/check-background-bundle.mjs` rejects.
+  it('reaches the connection-name leaf, which imports nothing', () => {
+    expect(moduleSpecifiers('lib/database/bridges/connection-port.ts')).toEqual([]);
+    expect(source('lib/background/port-bridge.ts')).toContain(
+      "from '@/lib/database/bridges/connection-port'",
+    );
+  });
+
   // The `getProcessingCoverage` Knowledge Tool (2026-09-08) put the Collection
   // coverage readers on this graph, and it landed importing the
   // `@/lib/collections` barrel — which goes through `collections-query` and so

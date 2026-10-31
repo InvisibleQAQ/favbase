@@ -12,19 +12,33 @@ const h = vi.hoisted(() => ({
   sendOffscreenProgress: vi.fn(),
   /** What the fake `<audio>` element reports, in seconds. */
   duration: 2_400,
+  /** What the fake ffprobe reports, in seconds. */
+  probedDuration: 0,
+  /** Chunk size per second of audio. At 0 a chunk is just its two marker bytes. */
+  chunkBytesPerSecond: 0,
+  /** Names passed to `writeFile`, in order. */
+  written: [] as string[],
 }));
 
 vi.mock('@ffmpeg/ffmpeg', () => ({
   FFmpeg: class {
-    private files = new Map<string, Uint8Array>();
+    private files = new Map<string, Uint8Array | string>();
     async load() {}
+    /** Transfers like the real one: `data.buffer` goes to FFmpeg's Worker and detaches here. */
     async writeFile(name: string, data: Uint8Array) {
-      this.files.set(name, data);
+      h.written.push(name);
+      this.files.set(name, structuredClone(data, { transfer: [data.buffer] }));
     }
     async exec(args: string[]) {
       const output = args[args.length - 1]!;
       const index = Number(/chunk_(\d+)\.m4a$/.exec(output)![1]);
-      this.files.set(output, new Uint8Array([index, this.files.get('input.m4a')![0]!]));
+      const seconds = Number(args[args.indexOf('-t') + 1]);
+      const chunk = new Uint8Array(Math.max(2, Math.ceil(seconds * h.chunkBytesPerSecond)));
+      chunk.set([index, (this.files.get('input.m4a') as Uint8Array)[0]!]);
+      this.files.set(output, chunk);
+    }
+    async ffprobe(args: string[]) {
+      this.files.set(args[args.indexOf('-o') + 1]!, String(h.probedDuration));
     }
     async readFile(name: string) {
       return this.files.get(name);
@@ -90,6 +104,9 @@ beforeEach(() => {
   asked = [];
   failOnce = new Set();
   h.duration = 2_400;
+  h.probedDuration = 0;
+  h.chunkBytesPerSecond = 0;
+  h.written = [];
   vi.stubGlobal('chrome', { runtime: { getURL: (path: string) => path } });
   vi.stubGlobal('Audio', FakeAudio);
   vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(audioBytes(url))));
@@ -187,6 +204,34 @@ describe('ffmpeg-subsystem — chunked transcription resumes after a failed chun
     h.duration = 2_000; // the last chunk ends earlier
     asked = [];
     await attempt(sub, 's2');
+    expect(asked).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('ffmpeg-subsystem — the audio bytes survive being written to FFmpeg', () => {
+  it('shrinks oversized chunks in a second round, and the session holds that round', async () => {
+    const maxBytes = 1_000;
+    h.duration = 300;
+    h.chunkBytesPerSecond = 5; // the estimate's chunks come out over maxBytes, the shrunk ones under
+    const sub = await subsystem();
+
+    await sub.prepare({ ...prepare('s1'), maxBytes });
+    await sub.transcribe(transcribe('s1'));
+
+    expect(h.written).toEqual(['input.m4a', 'input.m4a']);
+    const sizes = h.requestGroqTranscription.mock.calls.map(([blob]) => (blob as Blob).size);
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(maxBytes);
+  });
+
+  it('falls back to ffprobe when <audio> reads no duration, then still chunks', async () => {
+    h.duration = Number.NaN;
+    h.probedDuration = 2_400;
+    const sub = await subsystem();
+
+    await attempt(sub, 's1');
+
+    expect(h.written[0]).toMatch(/^probe_/);
     expect(asked).toEqual([0, 1, 2, 3]);
   });
 });

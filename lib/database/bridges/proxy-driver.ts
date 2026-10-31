@@ -174,10 +174,11 @@ export class PGliteSharedProxy implements PGliteLike {
         reject(new Error(`RPC timeout (${op}, ${timeoutMs}ms)`));
       }, timeoutMs);
       if (op === 'health') {
-        // PortBridge can drop a new port's first message while Offscreen starts, which
-        // would otherwise wait out the whole timeout. The handler drops a copy while the
-        // first is in flight; one that lands after the reply is answered again, and
-        // `onResponse` drops that answer. No other op is safe to send twice.
+        // If `hasDocument()` says yes while Offscreen is still loading, the relay's port has
+        // no receiver and what crosses it is lost, which would otherwise wait out the whole
+        // timeout. The handler drops a copy while the first is in flight; one that lands
+        // after the reply is answered again, and `onResponse` drops that answer. No other
+        // op is safe to send twice.
         waiter.resend = setInterval(() => this.transport.post(request), HEALTH_RESEND_MS);
       }
       this.pending.set(id, waiter);

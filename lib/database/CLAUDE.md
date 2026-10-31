@@ -1,6 +1,6 @@
 # PGlite + Drizzle 数据库层
 
-唯一的 PGlite 跑在 Offscreen 启动的 dedicated Worker 里；app.html 经 3-hop Port 中继（app.html → Background SW PortBridge → Offscreen RPC handler）使用 Drizzle，handler 再经 `worker/client.ts` 把语句发进 Worker。SQL 在调用端本地构建，只有执行走 RPC。
+唯一的 PGlite 跑在 Offscreen 启动的 dedicated Worker 里；app.html 经 Chrome Port 使用 Drizzle：Offscreen 已在时端口直连 RPC handler，否则经 Background SW 的 PortBridge 中继（`bridges/CLAUDE.md`）。handler 再经 `worker/client.ts` 把语句发进 Worker。SQL 在调用端本地构建，只有执行走 RPC。
 
 ## 约束
 

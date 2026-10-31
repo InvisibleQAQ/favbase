@@ -646,7 +646,7 @@ C. 接口序位（D5，同文件）
 
 **观测方法与它的偏差**
 
-- 不给抖音标签页挂持久 CDP debugger：debugger 附着的标签页 Chrome 不冻结、不丢弃，会把清单 1–3 要测的「后台标签页」条件测没。改为对 app.html 每 5 s 一次**一次性** `Runtime.evaluate`（连上即断），读 `local:douyin-backfill`、`<main>` 文字（`Fetch N/--`、错误文案）、`chrome.tabs.query` 里抖音标签页的 `active / frozen / discarded / audible`、`document.visibilityState`。页间隔分辨率 ±5 s。库里的形状经 `chrome.runtime.connect({ name: 'favbase-db' })` 发只读 SQL。
+- 不给抖音标签页挂持久 CDP debugger：debugger 附着的标签页 Chrome 不冻结、不丢弃，会把清单 1–3 要测的「后台标签页」条件测没。改为对 app.html 每 5 s 一次**一次性** `Runtime.evaluate`（连上即断），读 `local:douyin-backfill`、`<main>` 文字（`Fetch N/--`、错误文案）、`chrome.tabs.query` 里抖音标签页的 `active / frozen / discarded / audible`、`document.visibilityState`。页间隔分辨率 ±5 s。库里的形状经 `chrome.runtime.connect({ name: 'favbase-db' })` 发只读 SQL（docs/42 Step 6 之后端口名要带唯一后缀，见 docs/42 §5）。
 - **app.html 两轮全程 `hidden`**（BrowserOS 窗口先被遮挡、后被最小化；94 个采样 0 个 `visible`），所以清单 2 的「app.html 在前台」没测到，测到的是比它更苛刻的全后台条件；可见态页间隔没有对照数。
 - 没有抖音标签页的 `frozen` 为真的采样。
 

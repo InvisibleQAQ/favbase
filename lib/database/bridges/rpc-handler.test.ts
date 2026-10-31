@@ -32,6 +32,7 @@ describe('DatabaseRpcHandler transaction ownership', () => {
   let dbB: FavbaseDb;
 
   let rawRequestId = 8_000_000_000_000_000;
+  let connectionCount = 0;
 
   /** The handler's seam over real Postgres. Delegates per call so `rejectAfterRunning` spies apply. */
   function executorOver(session: DatabaseExecutor): DatabaseExecutor {
@@ -41,12 +42,12 @@ describe('DatabaseRpcHandler transaction ownership', () => {
     };
   }
 
-  function createClient(): TestRpcClient {
+  function createClient(name = `${CHANNEL_NAME}:${++connectionCount}`): TestRpcClient {
     let requestListener: PortMessageListener | null = null;
     let disconnectListener: (() => void) | null = null;
     const responseListeners = new Set<(response: RpcResponse) => void>();
     const port = {
-      name: CHANNEL_NAME,
+      name,
       onMessage: {
         addListener(listener: PortMessageListener) {
           requestListener = listener;
@@ -580,6 +581,141 @@ describe('DatabaseRpcHandler transaction ownership', () => {
     await expect(
       proxyB.query<[number]>('SELECT count(*)::int FROM deferred_commit_probe'),
     ).resolves.toMatchObject({ rows: [[0]] });
+  });
+
+  it('runs a request once when both ports of a connection carry it', async () => {
+    const name = `${CHANNEL_NAME}:both-paths`;
+    const direct = createClient(name);
+    const relay = createClient(name);
+    const relayAnswers: RpcResponse[] = [];
+    relay.transport.subscribe((response) => relayAnswers.push(response));
+    const id = ++rawRequestId;
+    // Not `VALUES`: a second run has to add a row, not trip the primary key.
+    const insert: Omit<RpcRequest, 'id'> = {
+      op: 'query',
+      payload: {
+        sql: `
+          INSERT INTO transaction_probe (id, value)
+          SELECT COALESCE(max(id), 0) + 1, 'one-connection' FROM transaction_probe
+        `,
+        rowMode: 'array',
+      },
+    };
+
+    relay.transport.post({ ...insert, id });
+    await expect(callRawWithId(direct, id, insert)).resolves.toMatchObject({ ok: true });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(relayAnswers).toEqual([]);
+    await expect(
+      pg.query("SELECT value FROM transaction_probe WHERE value = 'one-connection'"),
+    ).resolves.toMatchObject({ rows: [{ value: 'one-connection' }] });
+
+    direct.disconnect();
+    relay.disconnect();
+  });
+
+  it('accepts a connection name again once its served port disconnects', async () => {
+    const name = `${CHANNEL_NAME}:reconnected`;
+    createClient(name).disconnect();
+
+    const client = createClient(name);
+
+    await expect(
+      callRaw(client, { op: 'query', payload: { sql: 'SELECT 1', rowMode: 'array' } }),
+    ).resolves.toMatchObject({ ok: true, data: { rows: [[1]] } });
+    client.disconnect();
+  });
+
+  it('keeps a name claimed when only the ignored port leaves', async () => {
+    const name = `${CHANNEL_NAME}:ignored-leaves`;
+    const direct = createClient(name);
+    createClient(name).disconnect();
+
+    const late = createClient(name);
+    const answers: RpcResponse[] = [];
+    late.transport.subscribe((response) => answers.push(response));
+    late.transport.post({ id: ++rawRequestId, op: 'health' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(answers).toEqual([]);
+    await expect(callRaw(direct, { op: 'health' })).resolves.toMatchObject({ ok: true });
+    direct.disconnect();
+  });
+
+  it('rolls back the served port\'s transaction when it leaves, with the ignored port still open', async () => {
+    const name = `${CHANNEL_NAME}:direct-leaves`;
+    const direct = createClient(name);
+    const relay = createClient(name);
+    const transactionId = 'direct-leaves';
+    await expect(
+      callRaw(direct, { op: 'transaction-begin', transactionId }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      callRaw(direct, {
+        op: 'query',
+        transactionId,
+        payload: {
+          sql: "INSERT INTO transaction_probe (id, value) VALUES (51, 'gone-with-the-port')",
+          rowMode: 'array',
+        },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    direct.disconnect();
+
+    // An ordinary query waits behind the owner, so it answering means the owner was released.
+    await expect(
+      callRaw(createClient(), {
+        op: 'query',
+        payload: { sql: 'SELECT value FROM transaction_probe WHERE id = 51', rowMode: 'array' },
+      }),
+    ).resolves.toMatchObject({ ok: true, data: { rows: [] } });
+    relay.disconnect();
+  });
+
+  it('ignores a port named after the bare channel', async () => {
+    const client = createClient(CHANNEL_NAME);
+    const answers: RpcResponse[] = [];
+    client.transport.subscribe((response) => answers.push(response));
+
+    client.transport.post({ id: ++rawRequestId, op: 'health' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(answers).toEqual([]);
+  });
+
+  it('keeps the served port\'s transaction when the ignored port disconnects', async () => {
+    const name = `${CHANNEL_NAME}:relay-leaves`;
+    const direct = createClient(name);
+    const relay = createClient(name);
+    const transactionId = 'relay-leaves';
+
+    await expect(
+      callRaw(direct, { op: 'transaction-begin', transactionId }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      callRaw(direct, {
+        op: 'query',
+        transactionId,
+        payload: {
+          sql: "INSERT INTO transaction_probe (id, value) VALUES (50, 'outlives-the-relay')",
+          rowMode: 'array',
+        },
+      }),
+    ).resolves.toMatchObject({ ok: true });
+
+    relay.disconnect();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    await expect(
+      callRaw(direct, { op: 'transaction-commit', transactionId }),
+    ).resolves.toMatchObject({ ok: true });
+    await expect(
+      pg.query('SELECT value FROM transaction_probe WHERE id = 50'),
+    ).resolves.toMatchObject({ rows: [{ value: 'outlives-the-relay' }] });
+
+    direct.disconnect();
   });
 
   it('answers what arrives after stop with an error, and runs none of it', async () => {

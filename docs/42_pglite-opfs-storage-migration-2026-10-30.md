@@ -1,6 +1,6 @@
 # 42 PGlite 存储迁移：从 idb:// 到 Worker 里的 OPFS AHP（2026-10-30）
 
-> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，随 Step 3 上了真实扩展；Step 3 已合入本地 `main`，在真实扩展上迁移并验收；Step 4 的文档已合入本地 `main`，1.0.8 已打包，未发布；Step 5 的代码已合入本地 `main`，隔离构建验收通过，没有上真实扩展，不得先于 1.0.8 发布**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9、D11–D13 是撰写时依据实测做的决定，用户可以改。
+> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，随 Step 3 上了真实扩展；Step 3 已合入本地 `main`，在真实扩展上迁移并验收；Step 4 的文档已合入本地 `main`，1.0.8 已打包，未发布；Step 5 的代码已合入本地 `main`，隔离构建验收通过，没有上真实扩展，不得先于 1.0.8 发布；Step 6 修了 §4 的遗留缺陷，代码已合入本地 `main`，隔离构建验收通过，没有上真实扩展，不含在 1.0.8 里**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9、D11–D14 是撰写时依据实测做的决定，用户可以改。
 >
 > 读者：执行本手册的 agent。按 Step 顺序做，每个 Step 能单独发布。动手前读完 §0–§3。
 >
@@ -58,6 +58,7 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 | D11 | **删除旧库的条件**：有标记，这次启动开库和迁移都成功，抽查通过，旧库已初始化时 OPFS 里还要有 `items`。写标记的那次启动不删。删除在 `ready` 之后运行，不挡请求，失败时下次启动重试 | `deleteDatabase` 不可逆，开库失败时旧库是最后一份，所以要先证明 OPFS 能重开。抽查跑在 `runMigrations` 之后，表刚建好，空库也能通过，所以单独看 `items`。不解析标记：判断标记只看存在 |
 | D12 | **Step 5 移除回退，开库失败是终态**：没有标记时迁移失败，这次会话数据库不可用，IndexedDB 不变，下次启动重新复制。`copyIdbToOpfs` 保留 | 用户要求按手册移除。商店用户可能从任何 `idb://` 版本直接升级，所以迁移路径不能删 |
 | D13 | **`state.txt` 损坏不做恢复**：开库报错，不动库，不自动重建。退路是卸载重装后重新同步收藏，转录、向量、标签要重跑，Chat 历史丢失 | 这个文件是路径到池文件的唯一映射，重建不了。启动时存快照不可行：快照之后被复用的池文件会映射到错误内容，可能静默读错。`lib/sync` 只同步配置，不含知识库。关掉崩溃窗口要 patch PGlite 的 `checkpointState`，这次没有做。窗口在 `truncate` 与 `write` 之间，有写入时每分钟最多一次 |
+| D14 | **一次连接只由一个端口服务**：连接名是 `<channel>:<uuid>`，SW 中继沿用它，handler 对同一个名字只服务先到的端口 | 页面的 `runtime.connect` 同时到达 Offscreen 和 SW，Offscreen 已在时一条消息走两条路（§4 缺陷 1）。两条路都要留：Offscreen 不存在时只有中继，SW 被回收后只有直连 |
 
 ## §2 否决清单（后续不得重提）
 
@@ -72,6 +73,10 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 | Offscreen 主线程直接用 OPFS AHP | 同步访问句柄只在 Worker 里可用 |
 | 本次顺手 VACUUM 或删 trgm 索引 | D2 |
 | `PGlite.create` 返回之后再检查句柄失败 | 这时 initdb 已经写在真实库上（§4 F6） |
+| Offscreen 不收页面直连，只走中继 | SW 空闲 30 s 被回收后，页面端口还有 Offscreen 这个接收端，不会断开，请求没有人转发，只能等满 30 s 超时（§4「Step 6 验收」测得直连端口不断开） |
+| 接收端对多余的端口调用 `disconnect()` | 关掉的是发送方的端口（R17） |
+| SW 判断 Offscreen 是否存在，决定是否中继 | `hasDocument()` 为 true 而监听还没注册时，两条路都断 |
+| 按 request id 跨端口去重 | 违反 `lib/database/bridges/CLAUDE.md`：去重范围是单个 port。事务 owner 也绑定 port |
 
 ## §3 铁律
 
@@ -91,6 +96,7 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 - **R14 有标记时，开库之前先确认 `state.txt` 首行有 `PG_VERSION`**。`#init` 把解析不了的状态当成新库，PGlite 随后 initdb，用户看到的是一个空库。`checkpointState` 先 `truncate` 后 `write`，崩溃时可能留下空的 `state.txt`。
 - **R15 AHP 打开池句柄失败时既不抛错也不返回**。`#init` 和 `maintainPool` 在 `new Promise(async ...)` 里开句柄，失败只产生一个 unhandled rejection，外层 promise 永不 settle。开库期间要监听 `unhandledrejection`，否则 Worker 持锁挂起，回退走不到。
 - **R16 标记写在 R15 的 race 之外**。输掉 race 的开库流程在 `terminate` 生效之前还在运行，它写下的标记会让这次回退的写入在下次启动时不可见。Step 5 之后的理由：这个标记会让下一次启动凭一个报过失败的库删掉旧库。
+- **R17 数据库端口的接收端不调用 `disconnect()` 去掉多余的连接**。一个 connect 有多个接收端时，任一接收端调用，`onDisconnect` 只在发送方触发，其他接收端收不到（Chrome 文档 Port lifetime）。多余的中继端口只能不回应。
 
 ## §4 实测数据（2026-10-30）
 
@@ -194,7 +200,7 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 
 ### Step 2 验收发现的已有缺陷
 
-三项在 `0f2be22` 上同样存在，Step 2 没有改动。
+三项在 `0f2be22` 上同样存在，Step 2 没有改动。三项都已在 Step 6 修复，下面保留发现时的记录。
 
 1. **页面端口上的请求执行两次。** 扩展页的 `chrome.runtime.connect` 同时触发 SW PortBridge 和 `rpc-handler.ts` 的 `onConnect`，后者不校验发送方。Offscreen 已存在且 relay 建好之后，同一条请求会到达两次。实测：长连接端口上一条不带事务的 `INSERT` 产生 2 行。带事务的请求只执行一次，relay 那一份因 owner port 不符被拒绝。
 2. **新端口的首条消息可能丢失。** `port-bridge.ts` 在 `ensureOffscreen()` 之后才监听 `callerPort.onMessage`，Offscreen 也可能还没注册 `onConnect`，这是读代码得出的原因。实测：首条查询 15 s 没有响应，重发后立刻返回，两个构建都出现过。app.html 自己的 `RPC timeout (health, 30000ms)` 在 `0f2be22` 的 3 次完整运行里出现 2 次，在 Step 2 的 3 次里没有出现。样本太少，不能说明 Step 2 有改善。这个超时之后，该页面的 `initDbProxy` 一直失败，直到页面重载。
@@ -292,6 +298,41 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 - 真实扩展：删除不可逆，这一步要用户确认（R12、R13）。
 - `items` 检查只挡得住空库。库里有一条 item 就会放行，丢了部分行的库能通过。
 
+### Step 6 验收（临时 profile）
+
+环境：系统 Chrome 149.0.7827.104，临时 profile，隔离构建，不含 `.env.local`。对照组是用同样方法构建的 `37a8c7a`，跑同一份脚本。真实库没有参与。
+
+| 项目 | `37a8c7a` | Step 6 |
+|---|---|---|
+| 长连接页面端口上一条 `INSERT` | 2 行 | 1 行 |
+| 两个页面各一条 `INSERT` | 共 4 行 | 共 2 行 |
+| Offscreen 不存在时，新端口的首条 `query`，不重发 | 15 s 没有回复 | 3.8–4.5 s 回复 |
+| 只有中继的连接：`INSERT`、commit、rollback | 1 行，事务正确 | 1 行，事务正确 |
+| 直连端口持有事务 101 s，每 5 s 一次查询，SW 保持存活 | 没有测 | 全部返回，提交成功，端口没有断开，SW 没有 `[port-bridge]` 日志 |
+| SW 空闲约 30.3 s 被回收 | 只有中继的端口断开，直连端口不断开，查询 6 ms 返回，新端口 61 ms 返回 | 同左，5–11 ms 和 50–55 ms |
+| 连接后立刻停掉 SW，连接时 SW 醒着和睡着各 6 轮 | 没有测 | 12 轮都能继续查询，端口没有断开，最慢 7 ms。这说明直连端口都先到：中继先到的话，这条连接不会断开，也不会有人转发 |
+| app.html 经中继启动，随后 SW 被回收 | 列表能重新加载，没有数据库错误 | 同左 |
+| FFmpeg 缩块，码率前高后低的 10 分钟样本，`maxBytes` 3500000 | `ASR_CHUNKING_FAILED` | 成功 |
+| FFmpeg 到达 45 s 下限（`MIN_CHUNK_SECONDS`），`maxBytes` 400000 | `ASR_CHUNKING_FAILED` | `ASR_CHUNKING_UNSUPPORTED`，走完全部轮次 |
+| 书签同步 | 3 条入库 | 3 条入库 |
+| `/`、`/collections`、`/chat`、`/settings` | 没有数据库错误 | 没有数据库错误 |
+| 重启浏览器 | 数据还在 | 数据还在 |
+
+「app.html 经中继启动」这一项里，SW 有时 60 s 内不会空闲回收，这时脚本改用 `ServiceWorker.stopAllWorkers`。Step 6 的 3 次运行里 1 次空闲回收（约 30.4 s），2 次走 `stopAllWorkers`，对照组的 1 次走 `stopAllWorkers`。这不是两个构建的差异，都走到了 SW 被回收之后的路径。
+
+Step 2 记录的「同一样本 `maxBytes` 为 400000 时失败」混了两件事：缺陷是重试崩溃，而这个样本 45 s 约 729 kB，本来就放不下。所以 400000 的正确结果是走完全部轮次后报 `ASR_CHUNKING_UNSUPPORTED`，缩块成功要用码率不均匀的样本验证。
+
+构建：`manifest.json` 与 `37a8c7a` 的构建逐字节相同，SW bundle 检查通过。
+
+`pnpm compile` 通过，`pnpm test` 全绿：扩展 2575 个用例，`packages/favbase` 263 个。逐项撤掉修复做了变异测试，24 个变异都被测试抓到。
+
+没有覆盖的部分：
+
+- 真实扩展：没有运行。
+- `connect()` 的 single-flight 只有单测。这个缺口只在 `ensureOffscreen` 挂起或持续失败时出现，浏览器里造不出来。
+- ffprobe 兜底路径只有单测：`<audio>` 在这两个样本上都读得出时长。
+- 中继端口在 Offscreen 监听注册之前打开的窗口（SW 恰好在 Offscreen 加载期间重启）没有复现，`health` 的重发是它唯一的兜底，其他 op 会丢。
+
 ### 未验证
 
 - `[UNKNOWN]` OPFS 写满磁盘时的错误语义。读源码的结论：开库之后池句柄失败会让 `syncToFs` 永不 settle（R15），Worker 的 `tail` 和 `rpc-handler` 的 drain loop 一起挂起，直到重载扩展。没有复现。
@@ -303,7 +344,7 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 
 单条记录上限只在 Chrome 155 上复现：系统装的 Chrome 149 存入 142 MB 不可压缩的记录没有报错。验证这个上限要用 155，否则会误判通过。
 
-已知缺口：`chrome-port-rpc.ts` 的 `connect()` 没有 single-flight。`ensureOffscreen` 持续失败时，`health` 的每次重发都会多起一条重试链。只有 SW 传 `ensureOffscreen`，这次没有处理。
+Step 3 留下的缺口：`chrome-port-rpc.ts` 的 `connect()` 没有 single-flight，`ensureOffscreen` 持续失败时，`health` 的每次重发都会多起一条重试链。已在 Step 6 修复。
 
 ### 脚本
 
@@ -319,7 +360,13 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 
 `research/step5-acceptance.mjs <1.0.7 构建> <1.0.8 构建> <Step 5 构建> <备份目录> [场景…]` 跑 Step 5 的全部场景，不碰真实库，结束后删除临时 profile。它的 `research/step5-lib.mjs` 改用系统 Chrome：品牌版 Chrome 不认 `--load-extension`，所以经 `--remote-debugging-pipe` 调 `Extensions.loadUnpacked`，其余都走调试端口。这条路不会带起 `browseros-claw-server.exe`，`research/step5-probe.mjs` 跑完前后服务数量相同。代价是版本停在系统 Chrome 149，不是 155。
 
+`.trellis/tasks/10-31-db-rpc-residual-defects/research/defects-acceptance.mjs <构建> <base|fixed> <音频> [CDP 端口] [场景…]` 跑 Step 6 验收，同样走系统 Chrome，不碰真实库。`ffmpeg` 场景要码率不均匀的音频，并用环境变量 `SHRINK_BYTES` 指定缩块成功的 `maxBytes`。`base` 用裸端口名，`fixed` 用带后缀的名字。
+
 写验证脚本时注意：
+
+- Step 6 之后裸端口名得不到回应。`step3-lib.mjs` 的 `rpcBatch`、`wakeOffscreen` 用的是裸端口名，只能配 Step 6 之前的构建。
+- 消息的 `id` 要是数字，否则 handler 静默丢弃，看起来像库卡住了。
+- 只有 `health` 可以重发。给重发的 `health` 设短 deadline 时，等过开库的请求会收到 `expired` 回复，这不是失败：真实代码的 deadline 是 10 分钟。
 
 - 对 Worker target 开 CDP 会话后，`Runtime.enable` 和 `Runtime.evaluate` 不返回，不能据此判断 Worker 卡住。要看 Worker 的进度，让它经 `BroadcastChannel` 上报，由 `welcome.html` 收集。
 - `/json/new?` 会丢掉 URL 的 `#` 片段，路由要在页面加载后设置 `location.hash`。
@@ -688,6 +735,8 @@ await navigator.locks.request('favbase-pglite', async () => {
 
 警告：这份代码在主 checkout 构建并重载之后，会删除真实库的 IndexedDB 副本（R12、R13）。
 
+2026-10-31 08:32:30（UTC）起，真实扩展上已经没有这个副本：扩展被卸载后重装（`Secure Preferences` 的 `first_install_time` 是这一秒），OPFS 库和 IndexedDB 旧库一起被清空，新库的标记是 `migratedFrom: null`。原因没有确认：代码里没有卸载调用，`.output/chrome-mv3` 的构建文件没有变化。上面的警告只对还留着旧库的安装成立。备份位置见 §6 第 1 行。
+
 ### 前置条件
 
 | 条件 | 2026-10-31 的状态 |
@@ -725,12 +774,38 @@ Step 5 抢在 1.0.8 之前发布时，商店用户的第一次迁移就没有回
 - 断电：标记可能先于数据文件落盘（§4「未验证」），`items` 检查只挡得住空库。
 - 发布回滚：见 Step 3 的「回滚」。
 
+## Step 6 — 修复遗留缺陷
+
+状态：代码已合入本地 `main`，隔离构建验收通过（§4），没有上真实扩展，未发布，版本号没有递增。
+
+这一步修 §4 记录的三个已有缺陷和 `connect()` 的缺口，用户 2026-10-31 要求。它落在 Step 5 之后，所以不含在 1.0.8 里（1.0.8 从 `66552b2` 打包），发布顺序不变，见 Step 5。
+
+### 改动
+
+- **请求执行两次**（缺陷 1）：见 D14。新增 `lib/database/bridges/connection-port.ts`，`chrome-port-rpc.ts` 每次连接用新名字，`port-bridge.ts` 的中继沿用页面端口的名字，`rpc-handler.ts` 对同一个名字只服务先到的端口，名字随这个端口断开而释放。事务逻辑不动：owner 绑定的是被服务的端口。
+- **首条消息丢失**（缺陷 2）：`port-bridge.ts` 在 `onConnect` 里同步接住消息，中继建好后按序转发。原来的 `if (!callerPort.name)` 不起作用，端口断开后 `name` 还在，换成断开标记。
+- **FFmpeg 缩块重试**（缺陷 3）：两处 `writeFile` 都经 `writeCopy` 写副本。
+- **`connect()` 的缺口**：同一时间只有一条连接流程和一个重试定时器。退避期间 `post` 只入队，不绕过退避。失败路径的退避现在也会增长，上限仍是 2 s。
+
+与缺陷记录的差异：
+
+- ffprobe 兜底路径有同样的问题，§4 没有记录。`resolveAudioDuration` 传的是 `sourceBytes` 的视图，写入后 `sourceBytes` 被 detach，`doPrepare` 随后抛 `TypeError`，所以 `<audio>` 读不出时长的音频以前一定失败。
+- `health` 的重发保留，理由改了：PortBridge 不再丢首条消息，留下的窗口是中继端口在 Offscreen 的监听注册之前打开。
+- 手写探针要改：裸端口名得不到回应，写法见 §5。
+
+### 剩余风险
+
+- 中继端口没有接收端的窗口：见 §4「Step 6 验收」的没有覆盖部分。
+- 首次连接时 `ensureOffscreen` 挂起：`createChromePortTransport` 等待首次 `connect()`，这里没有超时。这是已有行为，这次没有改。
+- 孤立的直连端口：`port-bridge.ts` 在失败路径上调用 `callerPort.disconnect()`，Offscreen 的直连端口收不到 `onDisconnect`（R17）。这个端口持有事务时，其他请求会一直排队。读代码走不到这条路径：这些失败路径都要 Offscreen 起不来或已经不在，这是已有隐患。
+- 极窄的重复执行窗口：直连端口断开并释放名字之后，中继才带着缓冲的消息到达，这条消息会再执行一次。这要页面在新端口上发出写请求后，约一次 IPC 的时间内卸载。释放的名字要能重新使用，所以没有处理。
+
 ## §5 故障取证
 
 现象是 `Failed query` 时，按这个顺序取证，全程只读：
 
 1. 读 `err.cause`。Step 1 之前界面看不到，要从 app.html 的 console 看。
-2. 经 CDP（docs/31 §1）在 app.html 目标里 `chrome.runtime.connect({ name: 'favbase-db' })`，发 `{ id, op: 'query', deadlineAt, payload: { sql, params, rowMode } }`，直接读响应的 `error`。这样绕过 Drizzle 外壳。
+2. 经 CDP（docs/31 §1）在 app.html 目标里 `chrome.runtime.connect({ name: 'favbase-db:' + crypto.randomUUID() })`，发 `{ id, op: 'query', deadlineAt, payload: { sql, params, rowMode } }`，直接读响应的 `error`。这样绕过 Drizzle 外壳。`id` 要是数字。Step 6 之前的构建用裸名字 `favbase-db`，带后缀的名字在那些构建上得不到回应。
 3. 同一条错误、同样的大小出现在所有查询上时，是存储层问题，不是 SQL 问题。
 4. 需要读结果而同步坏了时，用 `select cast((...) as int)` 把结果放进报错带出来。PGlite 遇 `DatabaseError` 时不走同步。
 
@@ -744,4 +819,5 @@ Step 5 抢在 1.0.8 之前发布时，商店用户的第一次迁移就没有回
 | 2 | 2026-10-30 | `48c9241`、`51c8248` | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
 | 3 | 2026-10-30 | `8f40faa` | 真实库已迁移并验收（§4），用户运行的扩展是这一版，IndexedDB 旧库和备份都保留。与初稿的差异已写回 Step 3：回退只属于没有标记的分支，启动参数走 `start` 消息，`health` 重发，`openOpfs` 在日志钩子里抛错（§4 F6），有标记时先校验 `state.txt`，`stop()` 之后回错误，标记写在 race 之外。因 Step 3 失效的 `CLAUDE.md` 行和 `v008` 注释随代码更新 |
 | 4 | 2026-10-30 | `82be754`、`f9e4a36` | `lib/database/migrations/CLAUDE.md` 保留大批量回填的建议，理由改成迁移也在 `preferIdb` 会话的 `idb://` 上跑，并注明耗时数字没有在 OPFS 上重测；`lib/database/CLAUDE.md` 写入 R1、R4、R5、R9、R14、R15、R16，新增 `docs/adr/0006-pglite-on-opfs-ahp-in-a-worker.md`。手册清单之外补了：`README.md`、`README_zh_CN.md`、`docs/03_favbase-prd.md` 的存储后端改成 OPFS；根 `CLAUDE.md` 的文档地图指向 ADR 0006；`migrations/CLAUDE.md` 写明 10 分钟预算也要覆盖一次性复制；`lib/database/CLAUDE.md` 的已知缺口记下 `ready` 之后的池句柄失败（§4「未验证」）。审查发现 R5 的守卫只覆盖有 IndexedDB 旧库的分支，已写进 `lib/database/CLAUDE.md`，测试没有补。Step 2、3 的验证脚本留下的残留服务改写过各 agent 的 MCP 配置，见 §4「脚本」 |
-| 5 | 2026-10-31 | `feat(database): retire the IndexedDB library` | 代码已合入本地 `main`，隔离构建验收通过（§4），没有上真实扩展，未发布，版本号没有递增。与初稿的差异见 Step 5。审查后加了 `items` 检查：抽查跑在 `runMigrations` 之后，空库也能通过（D11）。事故：验收时一条隔离构建命令的 `tar` 失败，`cd` 没有执行，`pnpm build` 跑在了主 checkout，`.output/chrome-mv3` 被换成 Step 5 的代码，从 04:30:59 到约 04:31:54（UTC）。没有造成数据损失：真实扩展的 Offscreen 没有重建（`timeOrigin` 仍是 10-30 15:35 UTC），`/pglite/favbase` 还在。恢复方式是隔离重建 `8f40faa`（带 `.env.local`，版本 1.0.7）后换回。原目录没有副本，不能逐字节比较；运行中 Offscreen 加载的 8 个 chunk 在恢复后的目录里都有同名文件，文件名带内容哈希。 |
+| 5 | 2026-10-31 | `37a8c7a` | 代码已合入本地 `main`，隔离构建验收通过（§4），没有上真实扩展，未发布，版本号没有递增。与初稿的差异见 Step 5。审查后加了 `items` 检查：抽查跑在 `runMigrations` 之后，空库也能通过（D11）。事故：验收时一条隔离构建命令的 `tar` 失败，`cd` 没有执行，`pnpm build` 跑在了主 checkout，`.output/chrome-mv3` 被换成 Step 5 的代码，从 04:30:59 到约 04:31:54（UTC）。没有造成数据损失：真实扩展的 Offscreen 没有重建（`timeOrigin` 仍是 10-30 15:35 UTC），`/pglite/favbase` 还在。恢复方式是隔离重建 `8f40faa`（带 `.env.local`，版本 1.0.7）后换回。原目录没有副本，不能逐字节比较；运行中 Offscreen 加载的 8 个 chunk 在恢复后的目录里都有同名文件，文件名带内容哈希。 |
+| 6 | 2026-10-31 | `fix(database): serve one port per connection` | 代码已合入本地 `main`，隔离构建验收通过（§4），没有上真实扩展，未发布，版本号没有递增。与缺陷记录的差异见 Step 6。验收标准改过一次：最初写的是 `maxBytes` 400000 时切块成功，这个样本到不了，见 §4「Step 6 验收」。 |

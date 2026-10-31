@@ -1,5 +1,6 @@
 import type { DatabaseExecutor, RpcRequest, RpcResponse, QueryPayload, ExecPayload } from './types';
 import { serializeForRpc, deserializeFromRpc } from './serialization';
+import { isConnectionPortName } from './connection-port';
 
 interface TransactionOwner {
   id: string;
@@ -23,6 +24,7 @@ export class DatabaseRpcHandler {
   private pglite: DatabaseExecutor | null = null;
   private listening = false;
   private listenerRegistered = false;
+  private readonly servedConnections = new Set<string>();
   private inFlightByPort = new WeakMap<chrome.runtime.Port, Set<number>>();
   private readonly scheduledRequests: ScheduledRequest[] = [];
   private transactionOwner: TransactionOwner | null = null;
@@ -53,13 +55,20 @@ export class DatabaseRpcHandler {
     this.listenerRegistered = true;
 
     chrome.runtime.onConnect.addListener((port) => {
-      if (port.name !== channelName) return;
+      if (!isConnectionPortName(port.name, channelName)) return;
+      // The direct port arrives first. Leaving the relay's port unanswered, rather than closing
+      // it, keeps the direct path alive after the SW is evicted.
+      if (this.servedConnections.has(port.name)) return;
+      this.servedConnections.add(port.name);
       port.onMessage.addListener((raw: unknown) => {
         const req = raw as RpcRequest;
         if (typeof req?.id !== 'number' || typeof req?.op !== 'string') return;
         this.handleMessage(req, port);
       });
-      port.onDisconnect.addListener(() => this.handleDisconnect(port));
+      port.onDisconnect.addListener(() => {
+        this.servedConnections.delete(port.name);
+        this.handleDisconnect(port);
+      });
     });
   }
 
