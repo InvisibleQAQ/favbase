@@ -41,7 +41,7 @@ GitHub and YouTube must be configured under **Settings → Connections** before 
 
 ## Privacy boundaries
 
-“Local-first” describes where the knowledge database lives by default: favbase stores it in browser-local PGlite backed by IndexedDB. It does **not** mean every operation is offline or remains on-device.
+“Local-first” describes where the knowledge database lives by default: favbase stores it in browser-local PGlite backed by the Origin Private File System (OPFS). It does **not** mean every operation is offline or remains on-device.
 
 - Collecting from a platform sends requests to that platform using the connection described above.
 - LLM, embedding, ASR, and compatible AI features send the relevant query, text, or media to the provider you configure.

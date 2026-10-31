@@ -27,7 +27,7 @@ favbase 是一款 Chromium 浏览器扩展，目标不是让用户再维护一�
 
 1. **自动化优先**：输入来自用户已经发生的收藏行为，而不是要求用户再复制链接、手工录入。浏览器收集必要的cookie接入收藏源后，插件在后台自动完成字幕提取、文本清洗、分块和索引，把收藏直接转成知识条目。
 2. **浏览器插件形态**：浏览器商店一键安装即用，无需服务器、Docker、命令行或自部署。
-3. **本地优先 + 可选 WebDAV 同步**：默认所有数据存在浏览器本地 PGlite 数据库（基于 IndexedDB）；用户可显式开启 WebDAV，把同一知识库同步到自己的 WebDAV 服务（如 Nextcloud、坚果云、InfiniCLOUD），实现跨设备、跨平台终端迁移和同步，不依赖 favbase 自建后端。
+3. **本地优先 + 可选 WebDAV 同步**：默认所有数据存在浏览器本地 PGlite 数据库（基于 OPFS）；用户可显式开启 WebDAV，把同一知识库同步到自己的 WebDAV 服务（如 Nextcloud、坚果云、InfiniCLOUD），实现跨设备、跨平台终端迁移和同步，不依赖 favbase 自建后端。
 4. **敏感凭据不出本机**：B站 Cookie、SESSDATA、Embedding API Key 只保留在当前设备本地，不进入 WebDAV 同步载荷。
 5. **计算可云端**：用户用自己的 API Key 调用外部 Embedding 模型（OpenAI 协议兼容）。无 API Key 时退化为关键词搜索，系统仍可用。
 6. **检索 + 片段展示**：不做 LLM 生成式回答，提供混合检索（关键词 + 语义 + 过滤）和匹配片段高亮，附带视频时间戳定位。
@@ -136,7 +136,7 @@ favbase 是一款 Chromium 浏览器扩展，目标不是让用户再维护一�
 
 PGlite 初始化、schema 迁移、查询封装。仅在 offscreen 中运行。
 
-- PGlite `idb://favbase` 基于 IndexedDB 持久化
+- PGlite `opfs-ahp://favbase` 基于 OPFS 持久化
 - pgvector 扩展，向量维度锁定 1536
 - 12 表完整 schema，MVP 阶段 QA 三表和 digests 表建但不用
 - 版本化迁移通过 `_migrations` 表追踪
@@ -313,7 +313,7 @@ OpenAI 协议兼容客户端。支持批量 embedding。无 API Key 时标记 `'
 | 决策 | 选择 | 理由 |
 |------|------|------|
 | 扩展框架 | WXT (Vite) | 多入口管理清晰，MV3 支持好 |
-| 数据库 | PGlite + pgvector on IndexedDB | 浏览器原生运行，SQL + 向量搜索 |
+| 数据库 | PGlite + pgvector on OPFS | 浏览器原生运行，SQL + 向量搜索 |
 | 运行时 | MV3 SW + Offscreen Document | SW 路由，offscreen 重任务 |
 | 前端 | React + TypeScript | WXT Vite 生态 |
 | Embedding | 外部 API（OpenAI 协议） | 避免浏览器跑大模型 |
@@ -479,7 +479,7 @@ OpenAI 协议兼容客户端。支持批量 embedding。无 API Key 时标记 `'
 
 ### 存储估算
 
-存储的是字幕文本和向量索引，不是视频文件。500 条视频的字幕文本约 2.5MB，向量索引（1536 维 × 平均 10 chunk）约 30MB，元数据约 0.3MB，合计约 33MB。5000 条约 330MB。均在 IndexedDB 配额内。
+存储的是字幕文本和向量索引，不是视频文件。500 条视频的字幕文本约 2.5MB，向量索引（1536 维 × 平均 10 chunk）约 30MB，元数据约 0.3MB，合计约 33MB。5000 条约 330MB。均在浏览器存储配额内。
 
 若开启 WebDAV 同步，远端空间量级大致相同。字幕与 chunk JSON 可通过 gzip 明显压缩，但向量数据压缩收益有限，因此：
 

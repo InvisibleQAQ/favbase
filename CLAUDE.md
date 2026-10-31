@@ -107,7 +107,7 @@
 | Agent Bridge 的本地测试、doctor、安装指引 | `docs/27_agent-bridge-local-testing-and-improvements-2026-09-07.md` |
 | Agent Bridge 的重连与认证失败 | `docs/24_agent-bridge-reconnect-latency-remediation-2026-09-01.md`（其中的 bad-token 退避已被 docs/30 #1 删除） |
 | 借用参考 UI 模板的方法 | `docs/22_ai-ui-reference-adaptation-best-practices.md` |
-| PGlite 的存储后端、`idb://` 单文件上限、迁移到 OPFS | `docs/42_pglite-opfs-storage-migration-2026-10-30.md` |
+| PGlite 的存储后端、`idb://` 单文件上限、迁移到 OPFS | `docs/42_pglite-opfs-storage-migration-2026-10-30.md`；`docs/adr/0006` |
 | 任何 `CLAUDE.md` 的结构或维护规则 | `docs/36_claude-md-best-practices-2026-10-04.md` |
 
 仅存历史，不要照着做：`docs/19`（app 设计审查，其中的三行 scaffold 方案已被否决）、`docs/21`（Agent Bridge 的最初方案，MCP 相关部分被 ADR 0003 取代）、`docs/23`（第一轮 Minimal 适配，被 docs/25 §3 推翻）。

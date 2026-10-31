@@ -1,6 +1,6 @@
 # 42 PGlite 存储迁移：从 idb:// 到 Worker 里的 OPFS AHP（2026-10-30）
 
-> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，随 Step 3 上了真实扩展；Step 3 已合入本地 `main`，在真实扩展上迁移并验收；Step 4–5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
+> 状态：**Step 1 已落地并通过真实库验收；Step 2 已合入本地 `main` 并通过临时 profile 验收，随 Step 3 上了真实扩展；Step 3 已合入本地 `main`，在真实扩展上迁移并验收；Step 4 的文档已合入本地 `main`，1.0.8 已打包，未发布；Step 5 未落地**。方向由用户确认（2026-10-30）：先止血，再迁 OPFS，不清理冗余。D3–D9 是撰写时依据实测做的决定，用户可以改。
 >
 > 读者：执行本手册的 agent。按 Step 顺序做，每个 Step 能单独发布。动手前读完 §0–§3。
 >
@@ -275,12 +275,13 @@ The serialized keys and/or value are too large (size=133171370 bytes, max=133169
 
 `research/step3-acceptance.mjs <Step 2 构建> <Step 3 构建>` 跑小库场景。`research/step3-real-copy.mjs <备份目录> <Step 2 构建> <Step 3 构建>` 在临时 profile 里还原备份后跑真实库副本的全部项目。两者共用 `research/step3-lib.mjs`，都不碰真实库，结束后删除临时 profile。
 
-写验证脚本时注意两点：
+写验证脚本时注意：
 
 - 对 Worker target 开 CDP 会话后，`Runtime.enable` 和 `Runtime.evaluate` 不返回，不能据此判断 Worker 卡住。要看 Worker 的进度，让它经 `BroadcastChannel` 上报，由 `welcome.html` 收集。
 - `/json/new?` 会丢掉 URL 的 `#` 片段，路由要在页面加载后设置 `location.hash`。
 - `--load-extension` 的临时 profile 里，`onInstalled` 和 `onStartup` 没有带起 Offscreen，要由页面的 `connect` 触发。
 - IndexedDB 的摘要要最后取。库开在 `idb://` 上时，只读查询也可能触发一次同步。
+- `BrowserClaw\Application\chrome.exe` 配临时 `--user-data-dir` 启动时，会另起一个 `browseros-claw-server.exe`。`fresh-profile-check.mjs`、`step2-acceptance.mjs`、`step3-lib.mjs` 的 `taskkill /T` 停不掉它，浏览器退出后它继续运行，原因没有查。它和主实例共用 `~/.browserclaw`，约每分钟把自己记录的地址写进各 agent 的 MCP 配置。2026-10-30 的验证留下 10 个这样的进程，`~/.claude.json` 等配置里的 `browseros-neo` 被反复改成 `127.0.0.1:9012`，其他会话连不上 BrowserOS neo，停掉这 10 个进程后恢复。重跑这些脚本之前，先让收尾停掉 `--config` 指向本次 profile 的服务，并确认它不写共享的 `~/.browserclaw`。这两点都还没有实现和验证。
 
 ## Step 1 — 止血（仍用 `idb://`）
 
@@ -625,6 +626,8 @@ await navigator.locks.request('favbase-pglite', async () => {
 
 ## Step 4 — 收尾
 
+状态：前四项已完成，落地记录见 §6。发版：版本号已递增到 1.0.8，隔离副本构建通过，两个附件已备好；push、tag、GitHub Release 和 Chrome Web Store 上传都还没做。商店发布后，迁移会在用户机器上自动执行，标记写入后不能回退（D8）。
+
 - 更新 `lib/database/migrations/CLAUDE.md` 的 `idb://` 批量回填说明。30 s 已随 Step 3 改成 10 分钟，持有者、启动顺序、Worker 这一跳已随 Step 2 更新。
 - 把 §3 里长期有效的约束写进 `lib/database/CLAUDE.md`：R1、R4、R5、R9、R14、R15、R16。R2、R3 已写入，R2 在 Step 5 移除 `preferIdb` 之前都成立。
 - 新增 `docs/adr/0006`：记录存储后端决定和被否决的方案。
@@ -659,3 +662,4 @@ await navigator.locks.request('favbase-pglite', async () => {
 | 1 | 2026-10-30 | `4976569`、`edc19a7` | 真实库验收 7 项全部通过（§4）。与初稿的差异已写回 Step 1：R2 的判据改为 `PG_VERSION`，trim 失败时中止事务（T6），`errorCauseMessage` 从三处扩到五处。真实库备份在 `C:\Users\18368\Desktop\00_myCode\24_cyberSquirrel\favbase-idb-backup-2026-10-30`，至少保留到 Step 3 验收通过 |
 | 2 | 2026-10-30 | `48c9241`、`51c8248` | 隔离构建在临时 profile 验收通过（§4），没有上真实扩展。与初稿的差异已写回 Step 2：`initDbProxy` 的再导出移到 barrel，`initDbMain` 改为 `Promise<void>`，非法 Worker 消息按崩溃处理，请求先过 encoder，`holdLock` 接住 `request` 的 rejection。因 Step 2 失效的 `CLAUDE.md` 行随代码更新，没有留到 Step 4。验收发现三项已有缺陷，见 §4 |
 | 3 | 2026-10-30 | `8f40faa` | 真实库已迁移并验收（§4），用户运行的扩展是这一版，IndexedDB 旧库和备份都保留。与初稿的差异已写回 Step 3：回退只属于没有标记的分支，启动参数走 `start` 消息，`health` 重发，`openOpfs` 在日志钩子里抛错（§4 F6），有标记时先校验 `state.txt`，`stop()` 之后回错误，标记写在 race 之外。因 Step 3 失效的 `CLAUDE.md` 行和 `v008` 注释随代码更新 |
+| 4 | 2026-10-30 | 未提交 | `lib/database/migrations/CLAUDE.md` 保留大批量回填的建议，理由改成迁移也在 `preferIdb` 会话的 `idb://` 上跑，并注明耗时数字没有在 OPFS 上重测；`lib/database/CLAUDE.md` 写入 R1、R4、R5、R9、R14、R15、R16，新增 `docs/adr/0006-pglite-on-opfs-ahp-in-a-worker.md`。手册清单之外补了：`README.md`、`README_zh_CN.md`、`docs/03_favbase-prd.md` 的存储后端改成 OPFS；根 `CLAUDE.md` 的文档地图指向 ADR 0006；`migrations/CLAUDE.md` 写明 10 分钟预算也要覆盖一次性复制；`lib/database/CLAUDE.md` 的已知缺口记下 `ready` 之后的池句柄失败（§4「未验证」）。审查发现 R5 的守卫只覆盖有 IndexedDB 旧库的分支，已写进 `lib/database/CLAUDE.md`，测试没有补。Step 2、3 的验证脚本留下的残留服务改写过各 agent 的 MCP 配置，见 §4「脚本」 |
