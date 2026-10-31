@@ -10,7 +10,7 @@
 - 当前立场（随上线而变，不是定律）：扩展尚未上线，库里只有测试数据，所以迁移一般不回填、也没有数据修复迁移，旧行留 NULL。要写回填、或扩展上线之后，先问用户。
 - 唯一的例外是 v008，它回填 `item_chunk_terms`（用户 2026-10-13 批准）。它在 RPC handler 放行之前跑完，所以升级后 Offscreen 第一次启动会把所有 DB 请求挡住一次。
 - 迁移连同开库必须在 10 分钟内跑完：调用端的 `health` RPC 超时就是这么长（`../bridges/proxy-driver.ts`），超时后该 context 的 `initDbProxy` 会一直保持失败，直到页面重载或 SW 重启。从 `idb://` 升级后的首次启动，这 10 分钟还要覆盖一次性复制：1.2 GB 的真实库重载后 20 s 写完标记（docs/42 §4）。
-- 回填仍要大批量：`runMigrations` 也在 `preferIdb` 回退会话上跑（`../worker/pglite-worker.ts` 的 `openLibrary`），所以在 docs/42 Step 5 移除这条路径之前，迁移可能跑在 `idb://` 上，那里每条语句都触发一次 IndexedDB 同步。20k chunk 在 Chrome 的 `idb://` 上实测 2000 一批 6.9 s、500 一批 11.9 s；这组数字没有在 OPFS 上重测，不要当作 OPFS 的回填耗时。
+- 回填的批量没有在 OPFS 上重测。v008 的大批量来自 `idb://` 的实测（20k chunk 2000 一批 6.9 s、500 一批 11.9 s），那里每条语句都触发一次 IndexedDB 同步。迁移现在只跑在 OPFS 上（docs/42 Step 5），这组数字不是 OPFS 的回填耗时。
 - v008 用 JS 分词（`../text-search.ts` 的 `segmentWords`）。以后改分词，或者 ICU 词典漂移，都不会让 v008 重跑：要重切旧行，就得写一个新迁移。
 - 平台 id 列不加 CHECK：接新平台不许要迁移。
 - 迁移不管 embedding 列的维度：v001 的 `vector(1536)` 只是初始值，运行时由 `lib/embedding/vector-store.ts` 按当前模型 ALTER，v002 的 HNSW 索引随 ALTER 自动重建。迁移脚本里不要读取或写死维度。

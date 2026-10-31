@@ -12,7 +12,7 @@ function startClient() {
   const worker = new FakeWorker();
   return {
     worker,
-    client: new PGliteWorkerClient(worker as unknown as Worker, { preferIdb: false }),
+    client: new PGliteWorkerClient(worker as unknown as Worker),
   };
 }
 
@@ -23,40 +23,30 @@ async function startReadyClient() {
   return started;
 }
 
-/** Everything posted after `start`, which is always first. */
-function requestsTo(worker: FakeWorker): unknown[] {
-  return worker.posted.slice(1);
-}
-
 /** Requests post a tick after the call, once `ready` has been awaited. */
 async function postedRequest(worker: FakeWorker, index: number) {
-  await vi.waitFor(() => expect(requestsTo(worker).length).toBeGreaterThan(index));
-  return requestsTo(worker)[index] as { id: number };
+  await vi.waitFor(() => expect(worker.posted.length).toBeGreaterThan(index));
+  return worker.posted[index] as { id: number };
 }
 
 describe('PGliteWorkerClient start', () => {
-  it.each([true, false])('posts start with preferIdb %s before anything else', (preferIdb) => {
+  it('listens as soon as it exists, so an instant failure is not lost', () => {
     const worker = new FakeWorker();
-
-    new PGliteWorkerClient(worker as unknown as Worker, { preferIdb });
-
-    expect(worker.posted).toEqual([{ type: 'start', preferIdb }]);
-  });
-
-  it('listens before it posts start, so an instant failure is not lost', () => {
-    const worker = new FakeWorker();
-    const postMessage = vi.spyOn(worker, 'postMessage');
     const addEventListener = vi.spyOn(worker, 'addEventListener');
 
-    new PGliteWorkerClient(worker as unknown as Worker, { preferIdb: false });
+    new PGliteWorkerClient(worker as unknown as Worker);
 
     expect(addEventListener.mock.calls.map(([type]) => type)).toEqual([
       'message',
       'error',
       'messageerror',
     ]);
-    const lastListen = addEventListener.mock.invocationCallOrder.at(-1)!;
-    expect(lastListen).toBeLessThan(postMessage.mock.invocationCallOrder[0]);
+  });
+
+  it('sends the Worker nothing to start it: the Worker opens the library as it loads', () => {
+    const { worker } = startClient();
+
+    expect(worker.posted).toEqual([]);
   });
 });
 
@@ -66,7 +56,7 @@ describe('PGliteWorkerClient requests', () => {
 
     const query = client.query('SELECT 1');
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    expect(requestsTo(worker)).toEqual([]);
+    expect(worker.posted).toEqual([]);
 
     worker.reply({ type: 'ready' });
     const { id } = await postedRequest(worker, 0);
@@ -130,7 +120,7 @@ describe('PGliteWorkerClient requests', () => {
       op: 'exec',
       sql: 'SELECT 1',
     });
-    worker.reply({ id: (requestsTo(worker)[0] as { id: number }).id, ok: true, data: null });
+    worker.reply({ id: (worker.posted[0] as { id: number }).id, ok: true, data: null });
 
     await expect(exec).resolves.toBeUndefined();
   });
@@ -183,7 +173,7 @@ describe('PGliteWorkerClient requests', () => {
       client.query(sql as string, params as unknown as unknown[], options as never),
     ).rejects.toBeInstanceOf(PGliteWorkerProtocolError);
 
-    expect(requestsTo(worker)).toEqual([]);
+    expect(worker.posted).toEqual([]);
     expect(worker.terminate).not.toHaveBeenCalled();
   });
 
@@ -226,7 +216,7 @@ describe('PGliteWorkerClient failure', () => {
     await expect(second).rejects.toThrow(message);
     await expect(client.query('SELECT 3')).rejects.toThrow(message);
     await expect(client.exec('SELECT 4')).rejects.toThrow(message);
-    expect(requestsTo(worker)).toHaveLength(2);
+    expect(worker.posted).toHaveLength(2);
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
@@ -239,39 +229,31 @@ describe('PGliteWorkerClient failure', () => {
     await expect(client.ready).rejects.toThrow('load failed');
     await expect(beforeReady).rejects.toThrow('load failed');
     await expect(client.exec('SELECT 2')).rejects.toThrow('load failed');
-    expect(requestsTo(worker)).toEqual([]);
+    expect(worker.posted).toEqual([]);
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
   it('rejects ready with the Worker message on open-failed', async () => {
     const { worker, client } = startClient();
 
-    worker.reply({
-      type: 'open-failed',
-      phase: 'open',
-      fallback: false,
-      error: 'IndexedDB unavailable',
-    });
+    worker.reply({ type: 'open-failed', phase: 'open', error: 'OPFS unavailable' });
 
-    await expect(client.ready).rejects.toThrow('IndexedDB unavailable');
-    await expect(client.query('SELECT 1')).rejects.toThrow('IndexedDB unavailable');
+    await expect(client.ready).rejects.toThrow('OPFS unavailable');
+    await expect(client.query('SELECT 1')).rejects.toThrow('OPFS unavailable');
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ['copy', true],
-    ['open', false],
-  ])('carries the %s phase and fallback %s on the open error', async (phase, fallback) => {
+  it.each(['copy', 'open'])('carries the %s phase on the open error and in its message', async (phase) => {
     const { worker, client } = startClient();
 
-    worker.reply({ type: 'open-failed', phase, fallback, error: 'boom' });
+    worker.reply({ type: 'open-failed', phase, error: 'boom' });
 
     const failure = await client.ready.catch((err: unknown) => err);
     expect(failure).toBeInstanceOf(PGliteWorkerOpenError);
-    expect(failure).toMatchObject({ message: 'boom', phase, fallback });
+    expect(failure).toMatchObject({ message: `[${phase}] boom`, phase });
   });
 
-  it('does not offer a fallback for a crash', async () => {
+  it('does not report a crash as a failed open: it has no phase', async () => {
     const { worker, client } = startClient();
 
     worker.dispatch('error', { message: 'Worker blew up' });
@@ -312,12 +294,7 @@ describe('PGliteWorkerClient failure', () => {
 
     worker.dispatch('error', { message: 'first failure' });
     worker.dispatch('messageerror');
-    worker.reply({
-      type: 'open-failed',
-      phase: 'open',
-      fallback: false,
-      error: 'second failure',
-    });
+    worker.reply({ type: 'open-failed', phase: 'open', error: 'second failure' });
     client.terminate();
 
     await expect(client.query('SELECT 1')).rejects.toThrow('first failure');

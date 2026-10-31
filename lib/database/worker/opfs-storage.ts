@@ -1,11 +1,17 @@
 import { PGlite, type PGliteOptions } from '@electric-sql/pglite';
 import { OpfsAhpFS } from '@electric-sql/pglite/opfs-ahp';
 
+import { sleep } from '@/lib/http/backoff';
+
 import { DB_OPFS_DATA_DIR, DB_OPFS_MARKER_FILE, DB_OPFS_NAME } from '../constants';
-import { forEachIdbRecord } from '../trimming-idb-fs';
+import { forEachIdbRecord } from './legacy-idb';
 
 /** `writeFile` never refills the pool, and a real library has more files than the pool starts with. */
 const POOL_REFILL_ENTRIES = 50;
+
+/** Handles outlive the old Worker by about 2 s after its lock frees (docs/42 R3). */
+const REMOVE_RETRY_MS = 200;
+const REMOVE_ATTEMPTS = 50;
 
 /** OpfsAhpFS keeps its tree here, under the library directory. Line 1 is the checkpointed base. */
 const OPFS_STATE_FILE = 'state.txt';
@@ -28,6 +34,10 @@ function isNotFound(err: unknown): boolean {
   return err instanceof Error && err.name === 'NotFoundError';
 }
 
+function isInUse(err: unknown): boolean {
+  return err instanceof Error && err.name === 'NoModificationAllowedError';
+}
+
 /** Only existence counts: a Worker killed while writing it had passed every check already. */
 export async function hasStorageMarker(root: FileSystemDirectoryHandle): Promise<boolean> {
   try {
@@ -44,29 +54,31 @@ export async function writeStorageMarker(
   migratedFrom: 'idb' | null,
 ): Promise<void> {
   const marker = { version: 1, migratedFrom, at: new Date().toISOString() };
+  const file = await root.getFileHandle(DB_OPFS_MARKER_FILE, { create: true });
+  const handle = await (file as unknown as SyncAccessFile).createSyncAccessHandle();
   try {
-    const file = await root.getFileHandle(DB_OPFS_MARKER_FILE, { create: true });
-    const handle = await (file as unknown as SyncAccessFile).createSyncAccessHandle();
-    try {
-      handle.write(new TextEncoder().encode(JSON.stringify(marker)));
-      handle.flush();
-    } finally {
-      handle.close();
-    }
-  } catch (err) {
-    // This session falls back to IndexedDB: a leftover file would hide its writes
-    // by switching the next boot to OPFS. `boot` checks that this really removed it.
-    await root.removeEntry(DB_OPFS_MARKER_FILE).catch(() => {});
-    throw err;
+    handle.write(new TextEncoder().encode(JSON.stringify(marker)));
+    handle.flush();
+  } finally {
+    handle.close();
   }
 }
 
-/** A half-built directory cannot be reopened (docs/42 R5). */
+/**
+ * A half-built directory cannot be reopened (docs/42 R5). The retries are what gets
+ * an interrupted migration past the handles its dead Worker still holds: without
+ * them a restart inside that window would fail the open.
+ */
 export async function removeOpfsLibrary(root: FileSystemDirectoryHandle): Promise<void> {
-  try {
-    await root.removeEntry(DB_OPFS_NAME, { recursive: true });
-  } catch (err) {
-    if (!isNotFound(err)) throw err;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await root.removeEntry(DB_OPFS_NAME, { recursive: true });
+      return;
+    } catch (err) {
+      if (isNotFound(err)) return;
+      if (!isInUse(err) || attempt === REMOVE_ATTEMPTS) throw err;
+      await sleep(REMOVE_RETRY_MS);
+    }
   }
 }
 

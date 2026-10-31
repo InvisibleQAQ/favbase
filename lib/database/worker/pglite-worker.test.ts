@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
-import { stubIndexedDb } from '@/tests/indexed-db-stub-support';
+import { failedIdbRequest, stubIndexedDb } from '@/tests/indexed-db-stub-support';
 import { fakeOpfsRoot } from '@/tests/opfs-stub-support';
 
 const mocks = vi.hoisted(() => ({
@@ -13,12 +13,7 @@ const mocks = vi.hoisted(() => ({
   pgTrgm: { name: 'pg-trgm' },
 }));
 
-vi.mock('@electric-sql/pglite', () => ({
-  IdbFs: class {
-    constructor(readonly dataDir: string) {}
-  },
-  PGlite: { create: mocks.create },
-}));
+vi.mock('@electric-sql/pglite', () => ({ PGlite: { create: mocks.create } }));
 vi.mock('@electric-sql/pglite/opfs-ahp', () => ({
   OpfsAhpFS: class {
     private readonly sizes = new Map<string, number>();
@@ -48,6 +43,7 @@ const IDB_NAME = '/pglite/favbase';
 const VERSION_KEY = `${IDB_NAME}/PG_VERSION`;
 const OPFS_DIR = 'favbase';
 const MARKER = 'favbase-storage.json';
+const HAS_ITEMS_SQL = 'select exists (select 1 from items) as found';
 const DURABLE_OPTIONS = {
   relaxedDurability: false,
   extensions: {
@@ -88,11 +84,9 @@ function stubWorkerScope() {
   };
 }
 
-type WorkerStub = ReturnType<typeof stubWorkerScope>;
-
-async function sendStart(worker: WorkerStub, preferIdb = false): Promise<void> {
+/** The Worker opens the library as it loads, so every stub must be in place first. */
+async function loadWorker(): Promise<void> {
   await import('./pglite-worker');
-  worker.deliver({ type: 'start', preferIdb });
 }
 
 const GRANTED_LOCK = {
@@ -133,10 +127,11 @@ function stubIdbLibrary() {
   );
 }
 
-function fakeDatabase() {
+/** Empty unless a test says otherwise: an old library goes only if `items: true` says so. */
+function fakeDatabase({ items = false } = {}) {
   return {
-    query: vi.fn(async (_sql: string): Promise<unknown> => ({
-      rows: [],
+    query: vi.fn(async (sql: string): Promise<unknown> => ({
+      rows: sql === HAS_ITEMS_SQL ? [{ found: items }] : [],
       fields: [],
       affectedRows: 0,
     })),
@@ -146,11 +141,12 @@ function fakeDatabase() {
 }
 
 /** A database that records opening, migrating and querying into `mocks.events`. */
-function tracedDatabase() {
-  const pg = fakeDatabase();
+function tracedDatabase(options?: { items: boolean }) {
+  const pg = fakeDatabase(options);
+  const answer = pg.query.getMockImplementation()!;
   pg.query.mockImplementation(async (sql) => {
     mocks.events.push(sql);
-    return { rows: [] };
+    return answer(sql);
   });
   mocks.create.mockImplementation(async () => {
     mocks.events.push('open');
@@ -192,128 +188,15 @@ afterEach(() => {
 async function bootWorker() {
   const worker = stubWorkerScope();
   stubOpfs([MARKER, OPFS_DIR]);
-  stubIdbLibrary();
+  stubIndexedDb({});
   const pg = fakeDatabase();
   mocks.create.mockResolvedValue(pg);
 
-  await sendStart(worker);
+  await loadWorker();
   await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
   worker.posted.length = 0;
   return { ...worker, pg };
 }
-
-describe('pglite-worker start message', () => {
-  it('takes no lock until a start arrives', async () => {
-    const worker = stubWorkerScope();
-    const { locks, request } = deferredLock();
-    stubOpfs([], locks);
-
-    await import('./pglite-worker');
-    await flushMacrotask();
-
-    expect(request).not.toHaveBeenCalled();
-    expect(worker.listenersOf('message')).toHaveLength(1);
-
-    worker.deliver({ type: 'start', preferIdb: false });
-
-    expect(request).toHaveBeenCalledOnce();
-  });
-
-  it('drops an invalid start and still waits for a valid one', async () => {
-    const worker = stubWorkerScope();
-    const { locks, request } = deferredLock();
-    stubOpfs([], locks);
-    await import('./pglite-worker');
-
-    worker.deliver({ type: 'start', preferIdb: 'yes' });
-    worker.deliver({ id: 1, op: 'exec', sql: 'SELECT 1' });
-    worker.deliver('start');
-    await flushMacrotask();
-
-    expect(request).not.toHaveBeenCalled();
-    expect(worker.posted).toEqual([]);
-
-    worker.deliver({ type: 'start', preferIdb: false });
-
-    expect(request).toHaveBeenCalledOnce();
-  });
-
-  it('starts once, whatever a second start asks for', async () => {
-    const worker = stubWorkerScope();
-    const { locks, request } = deferredLock();
-    stubOpfs([], locks);
-    await import('./pglite-worker');
-
-    worker.deliver({ type: 'start', preferIdb: false });
-    worker.deliver({ type: 'start', preferIdb: true });
-
-    expect(request).toHaveBeenCalledOnce();
-    expect(worker.listenersOf('message')).toEqual([]);
-  });
-});
-
-describe('pglite-worker on IndexedDB (preferIdb)', () => {
-  it('opens an initialized library once, through the trimming fs, without touching OPFS', async () => {
-    const worker = stubWorkerScope();
-    const { getDirectory } = stubOpfs();
-    stubIdbLibrary();
-    const pg = fakeDatabase();
-    mocks.create.mockResolvedValue(pg);
-    const { TrimmingIdbFs } = await import('../trimming-idb-fs');
-
-    await sendStart(worker, true);
-    await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
-
-    expect(mocks.create).toHaveBeenCalledOnce();
-    const [options] = mocks.create.mock.calls[0];
-    expect(options).toMatchObject(DURABLE_OPTIONS);
-    expect(options.fs).toBeInstanceOf(TrimmingIdbFs);
-    expect(options.fs.dataDir).toBe('favbase');
-    expect(mocks.runMigrations).toHaveBeenCalledWith(pg);
-    expect(getDirectory).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['is missing', {}],
-    ['is empty after an interrupted first boot', { [IDB_NAME]: [] }],
-  ])('builds the library with a string dataDir before the fs open when it %s', async (_, databases) => {
-    const worker = stubWorkerScope();
-    const { getDirectory } = stubOpfs();
-    stubIndexedDb(databases);
-    const events: string[] = [];
-    const initdbInstance = {
-      close: vi.fn(async () => {
-        await Promise.resolve();
-        events.push('string instance closed');
-      }),
-    };
-    const pg = fakeDatabase();
-    mocks.create.mockImplementation(async (target: unknown) => {
-      if (typeof target === 'string') {
-        events.push('string create');
-        return initdbInstance;
-      }
-      events.push('fs create');
-      return pg;
-    });
-    const { TrimmingIdbFs } = await import('../trimming-idb-fs');
-
-    await sendStart(worker, true);
-    await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
-
-    expect(events).toEqual(['string create', 'string instance closed', 'fs create']);
-    expect(mocks.create).toHaveBeenNthCalledWith(
-      1,
-      'idb://favbase',
-      expect.objectContaining(DURABLE_OPTIONS),
-    );
-    const [options] = mocks.create.mock.calls[1];
-    expect(options).toMatchObject(DURABLE_OPTIONS);
-    expect(options.fs).toBeInstanceOf(TrimmingIdbFs);
-    expect(mocks.runMigrations).toHaveBeenCalledWith(pg);
-    expect(getDirectory).not.toHaveBeenCalled();
-  });
-});
 
 describe('pglite-worker storage selection (docs/42 Step 3)', () => {
   it('touches no storage before it holds the Web Lock (docs/42 R3)', async () => {
@@ -324,7 +207,7 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     const databases = vi.spyOn(indexedDB, 'databases');
     mocks.create.mockResolvedValue(fakeDatabase());
 
-    await sendStart(worker);
+    await loadWorker();
     await flushMacrotask();
 
     expect(request).toHaveBeenCalledExactlyOnceWith('favbase-pglite', expect.any(Function));
@@ -344,20 +227,25 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
   it('with a marker, opens OPFS by its dataDir string and changes nothing else', async () => {
     const worker = stubWorkerScope();
     const opfs = stubOpfs([MARKER, OPFS_DIR]);
-    stubIdbLibrary();
+    const { open } = stubIndexedDb({});
     const databases = vi.spyOn(indexedDB, 'databases');
     const pg = fakeDatabase();
     mocks.create.mockResolvedValue(pg);
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
+    await flushMacrotask();
 
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
       'opfs-ahp://favbase',
       expect.objectContaining(DURABLE_OPTIONS),
     );
     expect(mocks.create.mock.calls[0][1]).not.toHaveProperty('fs');
-    expect(databases).not.toHaveBeenCalled();
+    // The library is found without IndexedDB. Only retiring the old one asks, after ready.
+    expect(worker.scope.postMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      databases.mock.invocationCallOrder[0],
+    );
+    expect(open).not.toHaveBeenCalled();
     expect(opfs.removeEntry).not.toHaveBeenCalled();
     expect(opfs.syncHandle.write).not.toHaveBeenCalled();
     expect(mocks.initCopyTarget).not.toHaveBeenCalled();
@@ -368,9 +256,10 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
   it('checks a marked library before it opens it', async () => {
     const worker = stubWorkerScope();
     const { getDirectoryHandle } = stubOpfs([MARKER, OPFS_DIR]);
+    stubIndexedDb({});
     mocks.create.mockResolvedValue(fakeDatabase());
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(getDirectoryHandle).toHaveBeenCalledExactlyOnceWith(OPFS_DIR);
@@ -385,7 +274,7 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     stubIdbLibrary();
     tracedDatabase();
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(getDirectoryHandle).not.toHaveBeenCalled();
@@ -397,7 +286,7 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     stubIdbLibrary();
     tracedDatabase();
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(mocks.events).toEqual([
@@ -427,7 +316,7 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     stubIdbLibrary();
     tracedDatabase();
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith(
@@ -446,7 +335,7 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     stubIndexedDb(databases);
     tracedDatabase();
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(mocks.events).toEqual([
@@ -460,14 +349,27 @@ describe('pglite-worker storage selection (docs/42 Step 3)', () => {
     expect(JSON.parse(opfs.written[0])).toMatchObject({ version: 1, migratedFrom: null });
   });
 
+  it('removes what an interrupted first boot left before it builds fresh (docs/42 R5)', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([OPFS_DIR]);
+    stubIndexedDb({});
+    tracedDatabase();
+
+    await loadWorker();
+    await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
+
+    expect(mocks.events.slice(0, 2)).toEqual([`remove ${OPFS_DIR}`, 'open']);
+  });
+
   it('listens for requests only once the library is open, and announces ready after that', async () => {
     const worker = stubWorkerScope();
     stubOpfs([MARKER, OPFS_DIR]);
+    stubIndexedDb({});
     mocks.create.mockResolvedValue(fakeDatabase());
     const migrated = deferred<void>();
     mocks.runMigrations.mockReturnValue(migrated.promise);
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(mocks.runMigrations).toHaveBeenCalledOnce());
     await flushMacrotask();
 
@@ -491,11 +393,7 @@ type OpenFailureContext = {
 
 describe('pglite-worker open failures', () => {
   async function failOpen(
-    { entries, idbLibrary = true, preferIdb = false }: {
-      entries: readonly string[];
-      idbLibrary?: boolean;
-      preferIdb?: boolean;
-    },
+    { entries, idbLibrary = true }: { entries: readonly string[]; idbLibrary?: boolean },
     arrange: (context: OpenFailureContext) => void,
   ) {
     const worker = stubWorkerScope();
@@ -506,7 +404,7 @@ describe('pglite-worker open failures', () => {
     mocks.create.mockResolvedValue(pg);
     arrange({ opfs, pg });
 
-    await sendStart(worker, preferIdb);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
 
     expect(worker.listenersOf('message')).toEqual([]);
@@ -530,13 +428,12 @@ describe('pglite-worker open failures', () => {
       },
       'request',
     ],
-  ])('offers no fallback when %s', async (_, arrange, message) => {
+  ])('reports the lock phase when %s', async (_, arrange, message) => {
     const { posted } = await failOpen({ entries: [] }, arrange);
 
     expect(posted).toEqual({
       type: 'open-failed',
       phase: 'lock',
-      fallback: false,
       error: expect.stringContaining(message),
     });
   });
@@ -553,20 +450,20 @@ describe('pglite-worker open failures', () => {
         opfs.getFileHandle.mockRejectedValue(new DOMException('denied', 'SecurityError')),
       'denied',
     ],
-  ])('offers no fallback when %s: it does not know where the library is', async (_, arrange, message) => {
+  ])('reports the storage phase when %s: it does not know where the library is', async (_, arrange, message) => {
     const { posted, opfs } = await failOpen({ entries: [] }, arrange);
 
-    expect(posted).toEqual({ type: 'open-failed', phase: 'storage', fallback: false, error: message });
+    expect(posted).toEqual({ type: 'open-failed', phase: 'storage', error: message });
     expect(opfs.names.has(MARKER)).toBe(false);
   });
 
   it.each<[string, string, (context: OpenFailureContext) => void]>([
     ['open', 'the library does not open', () => mocks.create.mockRejectedValue(new Error('boom'))],
     ['migrate', 'a migration fails', () => mocks.runMigrations.mockRejectedValue(new Error('boom'))],
-  ])('offers no fallback past the marker (%s): %s', async (phase, _, arrange) => {
+  ])('leaves a marked library in place when it fails (%s): %s', async (phase, _, arrange) => {
     const { posted, opfs } = await failOpen({ entries: [MARKER, OPFS_DIR] }, arrange);
 
-    expect(posted).toEqual({ type: 'open-failed', phase, fallback: false, error: 'boom' });
+    expect(posted).toEqual({ type: 'open-failed', phase, error: 'boom' });
     expect(opfs.names.has(OPFS_DIR)).toBe(true);
   });
 
@@ -582,13 +479,12 @@ describe('pglite-worker open failures', () => {
     stubIdbLibrary();
     const databases = vi.spyOn(indexedDB, 'databases');
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
 
     expect(worker.posted[0]).toEqual({
       type: 'open-failed',
       phase: 'open',
-      fallback: false,
       error: expect.any(String),
     });
     expect(mocks.create).not.toHaveBeenCalled();
@@ -598,7 +494,7 @@ describe('pglite-worker open failures', () => {
     expect(opfs.syncHandle.write).not.toHaveBeenCalled();
   });
 
-  it('offers no fallback for a failure after the marker is written', async () => {
+  it('reports a ready it could not deliver, with the marker already written', async () => {
     const worker = stubWorkerScope();
     const opfs = stubOpfs();
     stubIdbLibrary();
@@ -607,40 +503,22 @@ describe('pglite-worker open failures', () => {
       throw new Error('ready not delivered');
     });
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
 
     expect(opfs.names.has(MARKER)).toBe(true);
     expect(worker.posted[0]).toEqual({
       type: 'open-failed',
       phase: 'marker',
-      fallback: false,
       error: 'ready not delivered',
     });
   });
 
   it.each<[string, string, (context: OpenFailureContext) => void]>([
     [
-      'open',
-      'the initialized check fails',
-      () => {
-        vi.stubGlobal('indexedDB', { databases: () => Promise.reject(new Error('boom')) });
-      },
-    ],
-    ['open', 'the library does not open', () => mocks.create.mockRejectedValue(new Error('boom'))],
-    ['migrate', 'a migration fails', () => mocks.runMigrations.mockRejectedValue(new Error('boom'))],
-  ])('offers no fallback from IndexedDB itself (%s): %s', async (phase, _, arrange) => {
-    const { posted } = await failOpen({ entries: [], preferIdb: true }, arrange);
-
-    expect(posted).toEqual({ type: 'open-failed', phase, fallback: false, error: 'boom' });
-  });
-
-  it.each<[string, string, (context: OpenFailureContext) => void]>([
-    [
       'storage',
       'the leftover directory cannot be removed',
-      ({ opfs }) =>
-        opfs.removeEntry.mockRejectedValue(new DOMException('boom', 'NoModificationAllowedError')),
+      ({ opfs }) => opfs.removeEntry.mockRejectedValue(new DOMException('boom', 'SecurityError')),
     ],
     [
       'storage',
@@ -653,61 +531,29 @@ describe('pglite-worker open failures', () => {
     ['open', 'the copy does not open', () => mocks.create.mockRejectedValue(new Error('boom'))],
     ['migrate', 'a migration fails', () => mocks.runMigrations.mockRejectedValue(new Error('boom'))],
     ['verify', 'the copy does not read', ({ pg }) => pg.query.mockRejectedValue(new Error('boom'))],
-    [
-      'marker',
-      'the marker cannot be written',
-      ({ opfs }) =>
-        opfs.syncHandle.write.mockImplementation(() => {
-          throw new Error('boom');
-        }),
-    ],
-  ])('offers the fallback before the marker (%s): %s', async (phase, _, arrange) => {
+  ])('writes no marker when a step before it fails (%s): %s', async (phase, _, arrange) => {
     const { posted, opfs } = await failOpen({ entries: [] }, arrange);
 
-    expect(posted).toEqual({ type: 'open-failed', phase, fallback: true, error: 'boom' });
+    expect(posted).toEqual({ type: 'open-failed', phase, error: 'boom' });
     expect(opfs.names.has(MARKER)).toBe(false);
   });
 
-  describe('when the marker cannot be written and its file outlives the failure', () => {
-    function failWriteAndCleanup(opfs: OpenFailureContext['opfs']) {
+  it('reports a marker it could not write', async () => {
+    const { posted } = await failOpen({ entries: [] }, ({ opfs }) => {
       opfs.syncHandle.write.mockImplementation(() => {
         throw new Error('boom');
       });
-      opfs.removeEntry.mockImplementation(async (name) => {
-        if (name === MARKER) throw new DOMException('in use', 'NoModificationAllowedError');
-        throw new DOMException('nothing there', 'NotFoundError');
-      });
-    }
-
-    it('offers no fallback: the next boot would open OPFS and hide IndexedDB writes', async () => {
-      const { posted, opfs } = await failOpen({ entries: [] }, (context) => {
-        failWriteAndCleanup(context.opfs);
-      });
-
-      expect(opfs.names.has(MARKER)).toBe(true);
-      expect(posted).toEqual({ type: 'open-failed', phase: 'marker', fallback: false, error: 'boom' });
     });
 
-    it('offers no fallback when it cannot even tell whether the file is gone', async () => {
-      const { posted } = await failOpen({ entries: [] }, ({ opfs }) => {
-        failWriteAndCleanup(opfs);
-        const fail = opfs.syncHandle.write.getMockImplementation()!;
-        opfs.syncHandle.write.mockImplementation((data) => {
-          opfs.getFileHandle.mockRejectedValue(new DOMException('denied', 'SecurityError'));
-          return fail(data);
-        });
-      });
-
-      expect(posted).toEqual({ type: 'open-failed', phase: 'marker', fallback: false, error: 'boom' });
-    });
+    expect(posted).toEqual({ type: 'open-failed', phase: 'marker', error: 'boom' });
   });
 
-  it('offers the fallback when a fresh OPFS library fails to build', async () => {
+  it('reports a fresh OPFS library that fails to build', async () => {
     const { posted, opfs } = await failOpen({ entries: [], idbLibrary: false }, () => {
       mocks.create.mockRejectedValue(new Error('boom'));
     });
 
-    expect(posted).toEqual({ type: 'open-failed', phase: 'open', fallback: true, error: 'boom' });
+    expect(posted).toEqual({ type: 'open-failed', phase: 'open', error: 'boom' });
     expect(opfs.names.has(MARKER)).toBe(false);
   });
 });
@@ -721,7 +567,7 @@ describe('pglite-worker unhandled rejections during open', () => {
     stubIdbLibrary();
     mocks.initCopyTarget.mockImplementation(never);
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(mocks.initCopyTarget).toHaveBeenCalledOnce());
     worker.rejectUnhandled(new DOMException('no space', 'QuotaExceededError'));
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
@@ -729,7 +575,6 @@ describe('pglite-worker unhandled rejections during open', () => {
     expect(worker.posted[0]).toEqual({
       type: 'open-failed',
       phase: 'copy',
-      fallback: true,
       error: 'no space',
     });
     expect(opfs.names.has(MARKER)).toBe(false);
@@ -743,7 +588,7 @@ describe('pglite-worker unhandled rejections during open', () => {
     const created = deferred<ReturnType<typeof fakeDatabase>>();
     mocks.create.mockReturnValue(created.promise);
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
     worker.rejectUnhandled(new Error('late rejection'));
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
@@ -751,11 +596,10 @@ describe('pglite-worker unhandled rejections during open', () => {
     expect(worker.posted[0]).toEqual({
       type: 'open-failed',
       phase: 'open',
-      fallback: true,
       error: 'late rejection',
     });
 
-    // Offscreen is now falling back to IndexedDB, and `terminate` has not landed yet.
+    // Offscreen has given up on this Worker, and `terminate` has not landed yet.
     created.resolve(fakeDatabase());
     await vi.waitFor(() => expect(mocks.runMigrations).toHaveBeenCalledOnce());
     await flushMacrotask();
@@ -776,18 +620,18 @@ describe('pglite-worker unhandled rejections during open', () => {
       return data.byteLength;
     });
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
 
     expect(listenersDuringWrite).toEqual([]);
   });
 
-  it('offers no fallback when the marker already decided on OPFS', async () => {
+  it('reports a marked library hanging the same way', async () => {
     const worker = stubWorkerScope();
     stubOpfs([MARKER, OPFS_DIR]);
     mocks.create.mockImplementation(never);
 
-    await sendStart(worker);
+    await loadWorker();
     await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
     worker.rejectUnhandled(new Error('pool failed'));
     await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
@@ -795,7 +639,6 @@ describe('pglite-worker unhandled rejections during open', () => {
     expect(worker.posted[0]).toEqual({
       type: 'open-failed',
       phase: 'open',
-      fallback: false,
       error: 'pool failed',
     });
   });
@@ -804,10 +647,11 @@ describe('pglite-worker unhandled rejections during open', () => {
     const worker = stubWorkerScope();
     const { locks, grant } = deferredLock();
     stubOpfs([MARKER, OPFS_DIR], locks);
+    stubIndexedDb({});
     const created = deferred<ReturnType<typeof fakeDatabase>>();
     mocks.create.mockReturnValue(created.promise);
 
-    await sendStart(worker);
+    await loadWorker();
     await flushMacrotask();
     expect(worker.listenersOf('unhandledrejection')).toEqual([]);
 
@@ -818,6 +662,302 @@ describe('pglite-worker unhandled rejections during open', () => {
     created.resolve(fakeDatabase());
     await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
     expect(worker.listenersOf('unhandledrejection')).toEqual([]);
+  });
+});
+
+describe('pglite-worker retiring the IndexedDB library (docs/42 Step 5)', () => {
+  let logged: MockInstance<typeof console.error>;
+
+  beforeEach(() => {
+    logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    logged.mockRestore();
+  });
+
+  /** `ready` went out, and a request after it gets its answer. */
+  async function expectServing(worker: ReturnType<typeof stubWorkerScope>) {
+    expect(worker.posted).toEqual([{ type: 'ready' }]);
+    worker.deliver({ id: 1, op: 'exec', sql: 'SELECT 1' });
+    await vi.waitFor(() => expect(worker.posted).toHaveLength(2));
+    expect(worker.posted[1]).toEqual({ id: 1, ok: true, data: null });
+  }
+
+  it('deletes it after ready, once the reopened library has passed every check', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase, close } = stubIdbLibrary();
+    const pg = tracedDatabase({ items: true });
+
+    await loadWorker();
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledOnce());
+
+    expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith(IDB_NAME);
+    expect(mocks.events).toEqual([
+      'open',
+      'migrate',
+      'select count(*) from _migrations',
+      'select count(*) from items',
+      'select count(*) from item_chunks',
+      HAS_ITEMS_SQL,
+    ]);
+    const checks = pg.query.mock.invocationCallOrder;
+    expect(worker.scope.postMessage.mock.invocationCallOrder[0]).toBeLessThan(checks[0]);
+    expect(checks.at(-1)).toBeLessThan(deleteDatabase.mock.invocationCallOrder[0]);
+    // The connection that looked inside the old library would block the delete for good.
+    expect(close).toHaveBeenCalledOnce();
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(deleteDatabase.mock.invocationCallOrder[0]);
+    expect(logged).not.toHaveBeenCalled();
+    await expectServing(worker);
+  });
+
+  it.each<[string, unknown[]]>([
+    ['reports none', [{ found: false }]],
+    ['gives no answer at all', []],
+  ])('keeps an initialized old library when the new one %s: the data may never have arrived', async (_, rows) => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    const pg = fakeDatabase();
+    pg.query.mockImplementation(async (sql) => ({ rows: sql === HAS_ITEMS_SQL ? rows : [] }));
+    mocks.create.mockResolvedValue(pg);
+
+    await loadWorker();
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledOnce());
+    await flushMacrotask();
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      '[database] IndexedDB library kept for the next boot:',
+      expect.objectContaining({ message: 'OPFS library has no items' }),
+    );
+    expect(deleteDatabase).not.toHaveBeenCalled();
+    await expectServing(worker);
+  });
+
+  it('holds the delete until the new library has answered whether it has items', async () => {
+    stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    const pg = fakeDatabase();
+    const answer = deferred<unknown>();
+    pg.query.mockImplementation(async (sql) => (sql === HAS_ITEMS_SQL ? answer.promise : { rows: [] }));
+    mocks.create.mockResolvedValue(pg);
+
+    await loadWorker();
+    await vi.waitFor(() => expect(pg.query).toHaveBeenCalledWith(HAS_ITEMS_SQL));
+    await flushMacrotask();
+    expect(deleteDatabase).not.toHaveBeenCalled();
+
+    answer.resolve({ rows: [{ found: true }] });
+
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith(IDB_NAME));
+  });
+
+  it('still deletes a database initdb never reached, items or not: it has nothing to lose', async () => {
+    stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIndexedDb({ [IDB_NAME]: [] });
+    tracedDatabase({ items: false });
+
+    await loadWorker();
+
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith(IDB_NAME));
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('does nothing once the old library is gone', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIndexedDb({});
+    const pg = tracedDatabase();
+
+    await loadWorker();
+    await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
+    await flushMacrotask();
+
+    expect(pg.query).not.toHaveBeenCalled();
+    expect(deleteDatabase).not.toHaveBeenCalled();
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, () => ReturnType<typeof stubIndexedDb>]>([
+    ['copied from it', stubIdbLibrary],
+    ['built beside an empty one', () => stubIndexedDb({ [IDB_NAME]: [] })],
+  ])('keeps it on the boot that wrote the marker: nothing has reopened the library %s', async (_, stub) => {
+    const worker = stubWorkerScope();
+    const opfs = stubOpfs();
+    const { deleteDatabase } = stub();
+    tracedDatabase({ items: true });
+
+    await loadWorker();
+    await vi.waitFor(() => expect(worker.posted).toEqual([{ type: 'ready' }]));
+    await flushMacrotask();
+
+    expect(opfs.names.has(MARKER)).toBe(true);
+    expect(deleteDatabase).not.toHaveBeenCalled();
+  });
+
+  it('deletes it on the next boot, once the migrated library has reopened', async () => {
+    const opfs = stubOpfs();
+    const { deleteDatabase } = stubIdbLibrary();
+    mocks.create.mockResolvedValue(fakeDatabase({ items: true }));
+
+    const migrating = stubWorkerScope();
+    await loadWorker();
+    await vi.waitFor(() => expect(migrating.posted).toEqual([{ type: 'ready' }]));
+    await flushMacrotask();
+    expect(deleteDatabase).not.toHaveBeenCalled();
+
+    opfs.names.add(OPFS_DIR); // the real copy leaves this behind, the mocked one does not
+    vi.resetModules();
+    stubWorkerScope();
+    await loadWorker();
+
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith(IDB_NAME));
+  });
+
+  it.each<[string, () => void, string | undefined]>([
+    ['does not open', () => mocks.create.mockRejectedValue(new Error('boom')), undefined],
+    ['fails a migration', () => mocks.runMigrations.mockRejectedValue(new Error('boom')), undefined],
+    ['has a damaged state.txt', () => {}, ''],
+  ])('keeps it when the marked library %s: it may be the last copy', async (_, arrange, stateText) => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR], GRANTED_LOCK, stateText);
+    const { deleteDatabase } = stubIdbLibrary();
+    mocks.create.mockResolvedValue(fakeDatabase({ items: true }));
+    arrange();
+
+    await loadWorker();
+    await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
+    await flushMacrotask();
+
+    expect(worker.posted[0]).toMatchObject({ type: 'open-failed', phase: expect.any(String) });
+    expect(deleteDatabase).not.toHaveBeenCalled();
+  });
+
+  it('keeps it when a marked open it gave up on completes anyway', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    const created = deferred<ReturnType<typeof fakeDatabase>>();
+    mocks.create.mockReturnValue(created.promise);
+
+    await loadWorker();
+    await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledOnce());
+    worker.rejectUnhandled(new Error('late rejection'));
+    await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
+
+    created.resolve(fakeDatabase({ items: true }));
+    await vi.waitFor(() => expect(mocks.runMigrations).toHaveBeenCalledOnce());
+    await flushMacrotask();
+
+    expect(deleteDatabase).not.toHaveBeenCalled();
+  });
+
+  it('keeps it when ready could not be delivered: this session never served anyone', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    mocks.create.mockResolvedValue(fakeDatabase({ items: true }));
+    worker.scope.postMessage.mockImplementationOnce(() => {
+      throw new Error('ready not delivered');
+    });
+
+    await loadWorker();
+    await vi.waitFor(() => expect(worker.posted).toHaveLength(1));
+    await flushMacrotask();
+
+    expect(worker.posted[0]).toMatchObject({ type: 'open-failed', error: 'ready not delivered' });
+    expect(deleteDatabase).not.toHaveBeenCalled();
+  });
+
+  type RetireContext = Pick<ReturnType<typeof stubIndexedDb>, 'deleteDatabase' | 'open'> & {
+    pg: ReturnType<typeof fakeDatabase>;
+  };
+
+  it.each<[string, (context: RetireContext) => void, number]>([
+    [
+      'IndexedDB cannot be listed',
+      () => vi.spyOn(indexedDB, 'databases').mockRejectedValue(new Error('boom')),
+      0,
+    ],
+    [
+      'the last check does not read',
+      ({ pg }) =>
+        pg.query.mockImplementation(async (sql) => {
+          if (sql.endsWith('item_chunks')) throw new Error('boom');
+          return { rows: [] };
+        }),
+      0,
+    ],
+    [
+      'it cannot tell whether the old library is initialized',
+      ({ open }) => open.mockImplementation(() => failedIdbRequest(new Error('boom')) as never),
+      0,
+    ],
+    [
+      'it cannot tell whether the new library has items',
+      ({ pg }) =>
+        pg.query.mockImplementation(async (sql) => {
+          if (sql === HAS_ITEMS_SQL) throw new Error('boom');
+          return { rows: [] };
+        }),
+      0,
+    ],
+    [
+      'the delete fails',
+      ({ deleteDatabase }) =>
+        deleteDatabase.mockImplementation(() => failedIdbRequest(new Error('boom'))),
+      1,
+    ],
+  ])('logs it and keeps serving when %s', async (_, arrange, deletes) => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase, open } = stubIdbLibrary();
+    const pg = fakeDatabase({ items: true });
+    mocks.create.mockResolvedValue(pg);
+    arrange({ pg, deleteDatabase, open });
+
+    await loadWorker();
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledOnce());
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      '[database] IndexedDB library kept for the next boot:',
+      expect.objectContaining({ message: 'boom' }),
+    );
+    expect(deleteDatabase).toHaveBeenCalledTimes(deletes);
+    await expectServing(worker);
+  });
+
+  it('tries again on the next boot after a failed delete', async () => {
+    stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    mocks.create.mockResolvedValue(fakeDatabase({ items: true }));
+    deleteDatabase.mockImplementationOnce(() => failedIdbRequest(new Error('boom')));
+
+    await loadWorker();
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledOnce());
+
+    vi.resetModules();
+    stubWorkerScope();
+    await loadWorker();
+
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not wait for a delete that never returns, as a blocked one does not', async () => {
+    const worker = stubWorkerScope();
+    stubOpfs([MARKER, OPFS_DIR]);
+    const { deleteDatabase } = stubIdbLibrary();
+    mocks.create.mockResolvedValue(fakeDatabase({ items: true }));
+    deleteDatabase.mockReturnValue({} as IDBRequest<unknown>);
+
+    await loadWorker();
+    await vi.waitFor(() => expect(deleteDatabase).toHaveBeenCalledOnce());
+
+    await expectServing(worker);
   });
 });
 
@@ -907,7 +1047,7 @@ describe('pglite-worker requests', () => {
     ['an unknown op', { id: 1, op: 'close' }],
     ['a non-string statement', { id: 1, op: 'query', sql: 42 }],
     ['a forged message', 'SELECT 1'],
-    ['a late start', { type: 'start', preferIdb: true }],
+    ['a message with no op', { type: 'ready' }],
   ])('silently drops %s', async (_, message) => {
     const { posted, deliver, pg } = await bootWorker();
 

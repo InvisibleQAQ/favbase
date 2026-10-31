@@ -3,30 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   decodePGliteWorkerMessage,
   decodePGliteWorkerRequest,
-  decodePGliteWorkerStart,
   encodePGliteWorkerRequest,
   type PGliteWorkerRequest,
 } from './protocol';
-
-describe('PGlite Worker start', () => {
-  it.each([true, false])('decodes a start with preferIdb %s', (preferIdb) => {
-    expect(decodePGliteWorkerStart({ type: 'start', preferIdb })).toEqual({
-      type: 'start',
-      preferIdb,
-    });
-  });
-
-  it.each([
-    ['a missing preferIdb', { type: 'start' }],
-    ['a non-boolean preferIdb', { type: 'start', preferIdb: 'true' }],
-    ['another message type', { type: 'ready' }],
-    ['a request', { id: 1, op: 'exec', sql: 'SELECT 1' }],
-    ['a non-object', 'start'],
-    ['null', null],
-  ])('rejects %s', (_, input) => {
-    expect(decodePGliteWorkerStart(input)).toBeNull();
-  });
-});
 
 describe('PGlite Worker requests', () => {
   it('decodes a query with params and a row mode', () => {
@@ -116,7 +95,7 @@ describe('PGlite Worker messages', () => {
   it.each(['lock', 'storage', 'copy', 'open', 'migrate', 'verify', 'marker'])(
     'decodes open-failed in the %s phase',
     (phase) => {
-      const message = { type: 'open-failed', phase, fallback: true, error: 'boom' };
+      const message = { type: 'open-failed', phase, error: 'boom' };
 
       expect(decodePGliteWorkerMessage(message)).toEqual(message);
     },
@@ -155,17 +134,9 @@ describe('PGlite Worker messages', () => {
 
   it.each([
     ['an unknown type', { type: 'closed' }],
-    ['open-failed without an error', { type: 'open-failed', phase: 'open', fallback: false }],
-    ['open-failed without a phase', { type: 'open-failed', fallback: false, error: 'boom' }],
-    ['open-failed without fallback', { type: 'open-failed', phase: 'open', error: 'boom' }],
-    [
-      'open-failed in an unknown phase',
-      { type: 'open-failed', phase: 'vacuum', fallback: false, error: 'boom' },
-    ],
-    [
-      'open-failed with a non-boolean fallback',
-      { type: 'open-failed', phase: 'open', fallback: 'yes', error: 'boom' },
-    ],
+    ['open-failed without an error', { type: 'open-failed', phase: 'open' }],
+    ['open-failed without a phase', { type: 'open-failed', error: 'boom' }],
+    ['open-failed in an unknown phase', { type: 'open-failed', phase: 'vacuum', error: 'boom' }],
     ['a response without an id', { ok: true, data: null }],
     ['a success without data', { id: 1, ok: true }],
     ['a failure without an error', { id: 1, ok: false }],

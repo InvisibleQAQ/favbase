@@ -3,7 +3,7 @@
  * tests/ingest-test-support.ts).
  *
  * The repo has no `fake-indexeddb`: this stubs only the `indexedDB` surface
- * `trimming-idb-fs.ts` reads. Pair it with `vi.unstubAllGlobals()`.
+ * `lib/database/worker/legacy-idb.ts` touches. Pair it with `vi.unstubAllGlobals()`.
  */
 
 import { vi } from 'vitest';
@@ -20,6 +20,16 @@ function fakeRequest<T>(result: T): IDBRequest<T> {
   const request = { result, onsuccess: null as (() => void) | null };
   queueMicrotask(() => request.onsuccess?.());
   return request as unknown as IDBRequest<T>;
+}
+
+/**
+ * What a failed `open` or `deleteDatabase` returns. Build it inside `mockImplementation`:
+ * it fails on the next microtask, so one built ahead of the call fails unheard.
+ */
+export function failedIdbRequest(error: Error): IDBRequest<unknown> {
+  const request = { error, onerror: null as (() => void) | null };
+  queueMicrotask(() => request.onerror?.());
+  return request as unknown as IDBRequest<unknown>;
 }
 
 function assertIdbfsStore(storeName: string): void {
@@ -57,9 +67,14 @@ export function stubIndexedDb(
     }),
   );
 
+  const deleteDatabase = vi.fn(
+    (_name: string): IDBRequest<unknown> => fakeRequest<unknown>(undefined),
+  );
+
   vi.stubGlobal('indexedDB', {
     databases: async () => Object.keys(databases).map((name) => ({ name, version: 21 })),
     open,
+    deleteDatabase,
   });
-  return { open, close, transaction };
+  return { open, close, transaction, deleteDatabase };
 }

@@ -19,10 +19,7 @@ const mocks = vi.hoisted(() => ({
   initFs: vi.fn(async () => ({ emscriptenOpts: {} })),
 }));
 
-vi.mock('@electric-sql/pglite', () => ({
-  IdbFs: class {},
-  PGlite: { create: mocks.create },
-}));
+vi.mock('@electric-sql/pglite', () => ({ PGlite: { create: mocks.create } }));
 vi.mock('@electric-sql/pglite/opfs-ahp', () => ({
   OpfsAhpFS: class {
     init = mocks.initFs;
@@ -255,12 +252,87 @@ describe('removeOpfsLibrary', () => {
     await expect(removeOpfsLibrary(root)).resolves.toBeUndefined();
   });
 
-  it('rethrows any other failure', async () => {
+  it('rethrows any other failure at once: only a held handle goes away by waiting', async () => {
     const { root, removeEntry } = fakeOpfsRoot(['favbase']);
-    const failure = new DOMException('in use', 'NoModificationAllowedError');
+    const failure = new DOMException('denied', 'SecurityError');
     removeEntry.mockRejectedValue(failure);
 
     await expect(removeOpfsLibrary(root)).rejects.toBe(failure);
+
+    expect(removeEntry).toHaveBeenCalledOnce();
+  });
+
+  describe('while the dead Worker still holds handles (docs/42 R3)', () => {
+    const inUse = new DOMException('in use', 'NoModificationAllowedError');
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('waits between attempts, and stops once the handles let go', async () => {
+      const { root, removeEntry, names } = fakeOpfsRoot(['favbase']);
+      removeEntry.mockRejectedValueOnce(inUse).mockRejectedValueOnce(inUse);
+
+      const removed = removeOpfsLibrary(root);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(removeEntry).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(201);
+      await expect(removed).resolves.toBeUndefined();
+
+      expect(removeEntry).toHaveBeenCalledTimes(3);
+      expect(names.has('favbase')).toBe(false);
+    });
+
+    it('outlasts the longest window measured, 2.7 s', async () => {
+      const { root, removeEntry } = fakeOpfsRoot(['favbase']);
+      const releasedAt = Date.now() + 2_700;
+      removeEntry.mockImplementation(async () => {
+        if (Date.now() < releasedAt) throw inUse;
+      });
+
+      const removed = removeOpfsLibrary(root);
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      await expect(removed).resolves.toBeUndefined();
+    });
+
+    it('treats a directory that went away meanwhile as removed', async () => {
+      const { root, removeEntry } = fakeOpfsRoot();
+      removeEntry.mockRejectedValueOnce(inUse);
+
+      const removed = removeOpfsLibrary(root);
+      await vi.advanceTimersByTimeAsync(200);
+
+      await expect(removed).resolves.toBeUndefined();
+    });
+
+    it('gives up with the failure once its attempts run out', async () => {
+      const { root, removeEntry } = fakeOpfsRoot(['favbase']);
+      removeEntry.mockRejectedValue(inUse);
+
+      const removed = removeOpfsLibrary(root).catch((err: unknown) => err);
+      await vi.runAllTimersAsync();
+
+      await expect(removed).resolves.toBe(inUse);
+      expect(removeEntry).toHaveBeenCalledTimes(50);
+    });
+
+    it('stops waiting on the first failure that is not a held handle', async () => {
+      const { root, removeEntry } = fakeOpfsRoot(['favbase']);
+      const failure = new DOMException('no space', 'QuotaExceededError');
+      removeEntry.mockRejectedValueOnce(inUse).mockRejectedValueOnce(failure);
+
+      const removed = removeOpfsLibrary(root).catch((err: unknown) => err);
+      await vi.runAllTimersAsync();
+
+      await expect(removed).resolves.toBe(failure);
+      expect(removeEntry).toHaveBeenCalledTimes(2);
+    });
   });
 });
 
@@ -283,8 +355,8 @@ describe('writeStorageMarker', () => {
     expect(events).toEqual([`create ${MARKER}`, 'write', 'flush', 'close']);
   });
 
-  it.each(['write', 'flush'] as const)('removes the marker and rethrows when %s fails', async (step) => {
-    const { root, names, syncHandle } = fakeOpfsRoot();
+  it.each(['write', 'flush'] as const)('closes the handle and rethrows when %s fails', async (step) => {
+    const { root, syncHandle } = fakeOpfsRoot();
     const failure = new DOMException('no space', 'QuotaExceededError');
     syncHandle[step].mockImplementation(() => {
       throw failure;
@@ -292,22 +364,22 @@ describe('writeStorageMarker', () => {
 
     await expect(writeStorageMarker(root, 'idb')).rejects.toBe(failure);
 
-    expect(names.has(MARKER)).toBe(false);
     expect(syncHandle.close).toHaveBeenCalledOnce();
   });
 
-  it('reports the write failure, not a failed cleanup', async () => {
-    const { root, removeEntry, syncHandle } = fakeOpfsRoot();
-    const failure = new DOMException('no space', 'QuotaExceededError');
+  it('leaves a half-written file in place: only existence counts, and every check has passed', async () => {
+    const { root, names, removeEntry, syncHandle } = fakeOpfsRoot();
     syncHandle.write.mockImplementation(() => {
-      throw failure;
+      throw new DOMException('no space', 'QuotaExceededError');
     });
-    removeEntry.mockRejectedValue(new Error('cleanup failed'));
 
-    await expect(writeStorageMarker(root, 'idb')).rejects.toBe(failure);
+    await writeStorageMarker(root, 'idb').catch(() => {});
+
+    expect(removeEntry).not.toHaveBeenCalled();
+    expect(names.has(MARKER)).toBe(true);
   });
 
-  it('has nothing to remove when the file could not be created', async () => {
+  it('rethrows when the file cannot be created', async () => {
     const { root, getFileHandle } = fakeOpfsRoot();
     const failure = new DOMException('denied', 'SecurityError');
     getFileHandle.mockRejectedValue(failure);
