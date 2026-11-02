@@ -15,6 +15,7 @@ import { Iconify } from '@/entrypoints/app/components/iconify';
 
 import { FadeIn } from '../components/fade-in';
 import { MotionBox } from '../components/motion-box';
+import { transitionEnter } from '../components/animate';
 import { FeatureList } from '../components/feature-list';
 import { FloatDotIcon, FloatLine } from '../components/svg-elements';
 import { Headline, SectionCaption, WelcomeSection } from '../components/section-shell';
@@ -180,7 +181,7 @@ function PanelMock() {
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.28 }}
+            transition={transitionEnter({ duration: 0.28 })}
           >
             {tab === 'subtitle' ? (
               <Stack spacing={1}>
@@ -189,7 +190,7 @@ function PanelMock() {
                     key={line.time}
                     initial={{ opacity: 0, x: 14 }}
                     animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.1 + i * 0.14, duration: 0.4 }}
+                    transition={transitionEnter({ delay: 0.1 + i * 0.14, duration: 0.4 })}
                     sx={(theme) => ({
                       display: 'flex',
                       gap: 1,
@@ -219,7 +220,7 @@ function PanelMock() {
                       key={chapter.time}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.1 + i * 0.14, duration: 0.4 }}
+                      transition={transitionEnter({ delay: 0.1 + i * 0.14, duration: 0.4 })}
                       sx={(theme) => ({
                         p: 1,
                         borderRadius: 1.25,
@@ -312,7 +313,7 @@ function PlayerMock() {
             initial={{ scaleX: 0.12 }}
             whileInView={{ scaleX: 0.46 }}
             viewport={{ once: true }}
-            transition={{ duration: 2.4, ease: 'easeInOut' }}
+            transition={transitionEnter({ duration: 2.4 })}
             sx={{
               height: 1,
               width: 1,

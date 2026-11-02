@@ -35,3 +35,4 @@
 
 - 骨架数字行的高度走 `sx` 而不是 `height` prop：prop 是内联 style，会压过响应式的 `sx`。
 - `docs/ui-baseline/app-runtime-check.mjs` 的 dashboard 探针读 `[data-slot="kpi-value"]`，改 KPI DOM 时同步那处选择器。
+- KPI 数字滚动（`use-count-up.ts`，用户 2026-11-02 要的，不算无意义动效）：`[data-slot="kpi-value"]` 始终是终值、传 `count` 时视觉隐藏，滚动的数字在旁边的 `aria-hidden` 孪生里。别把两者合成一个元素：读屏会念出中间值，`overview-view.test.tsx` 与上面的探针会读到半途的数字。`count.format(to)` 必须与 `value` 逐字相同；`—` 不传 `count`。

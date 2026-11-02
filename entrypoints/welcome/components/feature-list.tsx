@@ -1,16 +1,21 @@
 import type { LocaleKeys } from '@/lib/i18n';
 
-import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 
 import { useTranslation } from '@/lib/i18n/use-translation';
 import { Iconify } from '@/entrypoints/app/components/iconify';
 
-import { FadeIn } from './fade-in';
+import { MotionBox } from './motion-box';
+import { varFade, varContainer } from './animate';
 
 /**
  * Checkmarked bullets under a section headline, sliding in from the left one
  * after another. Shared by every showcase section so their rhythm matches.
+ *
+ * A homogeneous list, so the sequencing belongs to `varContainer` (docs/28
+ * D6), not to per-index `FadeIn` delays. The container carries its own
+ * `whileInView` label, which makes it a variant root: an enclosing
+ * `MotionViewport` does not drive it.
  */
 export function FeatureList({
   items,
@@ -23,13 +28,17 @@ export function FeatureList({
   const { t } = useTranslation();
 
   return (
-    <Stack spacing={1.5} sx={{ mt: 3.5 }}>
-      {items.map((key, i) => (
-        <FadeIn
+    <MotionBox
+      initial="initial"
+      whileInView="animate"
+      viewport={{ once: true, margin: '-48px' }}
+      variants={varContainer({ transitionIn: { staggerChildren: 0.1, delayChildren: startDelay } })}
+      sx={{ mt: 3.5, display: 'flex', flexDirection: 'column', gap: 1.5 }}
+    >
+      {items.map((key) => (
+        <MotionBox
           key={key}
-          delay={startDelay + i * 0.1}
-          x={-16}
-          y={0}
+          variants={varFade('inLeft', { distance: 16 })}
           sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25 }}
         >
           <Iconify
@@ -40,8 +49,8 @@ export function FeatureList({
           <Typography variant="body2" sx={{ fontWeight: 500 }}>
             {t(key)}
           </Typography>
-        </FadeIn>
+        </MotionBox>
       ))}
-    </Stack>
+    </MotionBox>
   );
 }

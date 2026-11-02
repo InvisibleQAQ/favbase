@@ -17,9 +17,10 @@ import { transitionEnter } from './animate';
  * Every value is Minimal's. What changed:
  * - `framer-motion` -> `motion/react`, `m.*` -> `motion.*` (no `LazyMotion`,
  *   docs/28 §3.2); `Box component={m.span}` -> `MotionBox component="span"`.
- * - Minimal's module-level `transition` is `{ duration: 0.64, ease: [0.43,
- *   0.13, 0.23, 0.96] }`, value for value `transitionEnter()`, so the variants
- *   call that instead of declaring the curve a second time (docs/28 E1).
+ * - Minimal's module-level `transition` (`duration: 0.64` plus its house
+ *   curve) is replaced by `transitionEnter()`, so the variants follow the
+ *   page's house easing instead of declaring a curve a second time (docs/28
+ *   E1). The curve itself is now ease-out, not Minimal's (`variants/transition`).
  * - Each root carries `aria-hidden`: pure decoration, nothing to announce.
  *   It sits before `{...other}`, so it is a default and not a lock.
  *

@@ -15,7 +15,7 @@ import { Iconify } from '@/entrypoints/app/components/iconify';
 
 import { FadeIn } from '../components/fade-in';
 import { MotionBox } from '../components/motion-box';
-import { MotionViewport } from '../components/animate';
+import { MotionViewport, transitionEnter } from '../components/animate';
 import { AnimatedText } from '../components/animated-text';
 import { FloatLine, FloatTriangleLeftIcon } from '../components/svg-elements';
 import { Eyebrow, fadeTextGradient, Headline, SectionCaption } from '../components/section-shell';
@@ -71,7 +71,7 @@ function StepGlyph({ variant }: { variant: StepGlyphVariant }) {
             initial={{ opacity: 0, x: -24 }}
             whileInView={{ opacity: 1, x: 0 }}
             viewport={{ once: true }}
-            transition={{ delay: 0.15 + i * 0.1, duration: 0.55 }}
+            transition={transitionEnter({ delay: 0.15 + i * 0.1, duration: 0.55 })}
             sx={{ display: 'flex', alignItems: 'center', gap: 1.25, width: `${width * 100}%` }}
           >
             <Box
@@ -111,7 +111,7 @@ function StepGlyph({ variant }: { variant: StepGlyphVariant }) {
             initial={{ opacity: 0, scale: 0.5 }}
             whileInView={{ opacity: 1, scale: 1 }}
             viewport={{ once: true }}
-            transition={{ delay: 0.1 + i * 0.025, duration: 0.4 }}
+            transition={transitionEnter({ delay: 0.1 + i * 0.025, duration: 0.4 })}
             sx={(theme) => ({
               aspectRatio: '1 / 1',
               borderRadius: 0.75,
@@ -137,7 +137,7 @@ function StepGlyph({ variant }: { variant: StepGlyphVariant }) {
           initial={{ opacity: 0, y: 14 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true }}
-          transition={{ delay: 0.2 + i * 0.25, duration: 0.5 }}
+          transition={transitionEnter({ delay: 0.2 + i * 0.25, duration: 0.5 })}
           sx={(theme) => ({
             alignSelf: bubble.align,
             width: bubble.width,

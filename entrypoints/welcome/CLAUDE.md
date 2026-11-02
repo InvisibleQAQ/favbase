@@ -69,7 +69,9 @@
 
 - `MotionConfig reducedMotion="user"`（`main.tsx`）只把 transform 与 `width` / `height` / `top` / `left` / `right` / `bottom` 的声明式动画（motion-dom `positionalKeys`）和 layout 动画改成瞬时；opacity、颜色、`backgroundPosition`、`strokeDashoffset` 照跑，`style` 绑定的 MotionValue（滚动视差 / 缩放）完全不受它约束。要这些在 reduce 下停，必须在组件里用 `useReducedMotion()` 手动 gate。
 - 动画元素从 `components/motion-box.tsx` 取 `MotionBox` / `MotionButtonBase`，别各自 `motion.create(...)`。
-- 有意节奏的段落用 `FadeIn`（手排 delay，`x`/`y` 自由取值，`varFade` 装不进它，docs/28 §4 E1）；同质列表用 `MotionContainer` + `varContainer`。
+- 一次性动作（进场、退场、hover）的曲线只有一个来源：`animate/variants/transition.ts` 的 `EASE_OUT`（easeOutQuint，用户 2026-11-02 决定，不是 Minimal 的曲线）。内联 `transition` 写 `transitionEnter({ delay, duration })`，不要只写 `duration`。无限循环保留 `easeInOut` / `linear`，ease-out 循环每圈末尾会顿一下。
+- Hover lift 只给可点击的卡片（浮起暗示能点），当前只有 picker 卡。用 `whileHover={hoverLift}`，同一元素还要 `transition={HOVER_LIFT_TRANSITION}`：hover 结束走的是组件自己的 `transition`，漏了就落回默认 spring。app.html 的 CSS 孪生是 `app/utils/hover-lift.ts`，两边参数同步改。
+- 有意节奏的段落用 `FadeIn`（手排 delay，`x`/`y` 自由取值，`varFade` 装不进它，docs/28 §4 E1）；同质列表用 `varContainer` 排 stagger，子项写 `variants={varFade(...)}`：首屏用 `MotionContainer`，滚动进场用 `MotionViewport` 或自带 `whileInView` 的根（`FeatureList`）。
 - `MotionViewport` 不得恢复 Minimal 的 `smDown` 分支：它在 600px 处切换渲染元素类型，React 会卸载重建整段，picker 丢选择、chat demo 重播。
 - 装饰线（`components/svg-elements.tsx`）只在 ≥1440px 显示，自身没有触发器，由外层 `MotionViewport` 的 variant 传播驱动，别给线挂 `whileInView`。
 - 反过来，`MotionViewport` 里任何带 `variants` 的后代都会被它一起驱动；内容动画继续用 `FadeIn`（对象形 `initial`/`whileInView`，不进 variant 树）。

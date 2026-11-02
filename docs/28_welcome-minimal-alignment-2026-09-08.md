@@ -238,7 +238,8 @@ Minimal 无感是因为它的 `HeroBackground` 是静态 SVG + 图片（`initial
 
 - **截图基线未挂**：Chrome 未带 `--remote-debugging-port`，与 docs/25 Step 10 同一处境。Hero 钉住层 + 淡出 + 四层视差的实机观感、`visibility` gate 的实际生效点，都需人工复核。
 - `Texts` 描边字在 CJK 下的表现仍是 `[UNKNOWN]`（§3.1），因为整条被拒绝，没有实测的必要。
-- `capability-marquee` / `platform-picker` / `feature-list` 这三处同质列表**尚未**换成 `MotionContainer` + `varContainer`（D6 的后半）。原语已就位、`FadeIn` 手排 delay 仍工作，是纯增量优化而非未完成的接线。留待下轮，或在有人真的往这三处加删元素时顺手做。
+- ~~`capability-marquee` / `platform-picker` / `feature-list` 这三处同质列表**尚未**换成 `MotionContainer` + `varContainer`（D6 的后半）。原语已就位、`FadeIn` 手排 delay 仍工作，是纯增量优化而非未完成的接线。留待下轮，或在有人真的往这三处加删元素时顺手做。~~
+  **2026-11-02 已做**（task `11-02-motion-pass`）：`platform-picker` 卡片网格换成 `MotionViewport` + 子项 `varFade('inUp')`，`FeatureList` 换成自带 `whileInView` 的 `varContainer` 根 + `varFade('inLeft')`。`capability-marquee` 无需改：它没有进场动画（`aria-hidden` + 滚动视差）。同一任务把 house easing 从本文移植的 Minimal 曲线 `[0.43, 0.13, 0.23, 0.96]` 换成 easeOutQuint `[0.22, 1, 0.36, 1]`（用户决定），§3.4 对 `animate-count-up` 的拒绝不变：count-up 只做在 app.html Overview 的真实 KPI 上。
 
 ---
 

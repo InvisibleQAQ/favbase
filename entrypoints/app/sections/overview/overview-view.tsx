@@ -46,6 +46,7 @@ function buildKpis(
       color: 'primary',
       title: t('dashboard.totalItems'),
       value: formatNumber(snapshot.totalItems, locale),
+      count: { to: snapshot.totalItems, format: (n) => formatNumber(Math.round(n), locale) },
     },
     {
       key: 'platforms',
@@ -54,6 +55,12 @@ function buildKpis(
       title: t('dashboard.platformsInUse'),
       // Both ends are snapshot fields; the bare count has no frame of reference.
       value: `${formatNumber(platformsInUse, locale)} / ${formatNumber(snapshot.platforms.length, locale)}`,
+      // Only the numerator rolls; the denominator is a fixed frame of reference.
+      count: {
+        to: platformsInUse,
+        format: (n) =>
+          `${formatNumber(Math.round(n), locale)} / ${formatNumber(snapshot.platforms.length, locale)}`,
+      },
     },
     {
       key: 'tags',
@@ -61,6 +68,7 @@ function buildKpis(
       color: 'warning',
       title: t('dashboard.usedTags'),
       value: formatNumber(snapshot.usedTags, locale),
+      count: { to: snapshot.usedTags, format: (n) => formatNumber(Math.round(n), locale) },
     },
     {
       key: 'coverage',
@@ -72,6 +80,13 @@ function buildKpis(
         snapshot.totalItems === 0
           ? '—'
           : formatShare(snapshot.taggedItems / snapshot.totalItems, locale),
+      // The dash never rolls: there is no figure to land on.
+      ...(snapshot.totalItems > 0 && {
+        count: {
+          to: snapshot.taggedItems / snapshot.totalItems,
+          format: (n: number) => formatShare(n, locale),
+        },
+      }),
       caption:
         snapshot.usedTags === 0
           ? t('dashboard.noTags')

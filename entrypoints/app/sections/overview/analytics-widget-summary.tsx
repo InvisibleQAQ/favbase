@@ -4,8 +4,12 @@ import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
 import Typography from '@mui/material/Typography';
 
+import type { Theme } from '@mui/material/styles';
+
 import { Iconify } from '../../components/iconify';
 import type { IconifyName } from '../../components/iconify/register-icons';
+
+import { useCountUp } from './use-count-up';
 
 /** Semantic ramps the four dashboard metrics are allowed to wear. */
 export type AnalyticsWidgetColor = 'primary' | 'info' | 'warning' | 'success';
@@ -19,7 +23,26 @@ export interface AnalyticsWidgetSummaryProps {
   caption?: string;
   icon: IconifyName;
   color?: AnalyticsWidgetColor;
+  /**
+   * Roll the figure up to `to` on screen. `format` must render `to` exactly as
+   * `value`, so the animation lands on the same text. Omit for `—`.
+   */
+  count?: { to: number; format: (n: number) => string };
 }
+
+/** Visually hidden, still read: the static final figure behind the roll. */
+const srOnly = {
+  position: 'absolute',
+  // Strings on purpose: in `sx` a bare `1` means 100%.
+  width: '1px',
+  height: '1px',
+  m: '-1px',
+  p: 0,
+  overflow: 'hidden',
+  clip: 'rect(0 0 0 0)',
+  whiteSpace: 'nowrap',
+  border: 0,
+} as const;
 
 /**
  * Minimal's `AnalyticsWidgetSummary` without ApexCharts: no sparkline and no
@@ -33,7 +56,21 @@ export function AnalyticsWidgetSummary({
   caption,
   icon,
   color = 'primary',
+  count,
 }: AnalyticsWidgetSummaryProps) {
+  const rolled = useCountUp(count?.to ?? 0);
+  /*
+   * A figure, not a heading — tabular numerals come from CssBaseline (they also
+   * keep the card from jittering while the number rolls). Minimal's `h4`
+   * (700 / 1.5 / 20 -> 24 at md) has no step in Favbase's fixed scale, so it is
+   * overridden here; the theme scale is untouched (docs/31 Step 5).
+   */
+  const valueSx = (theme: Theme) => ({
+    mt: 1,
+    fontWeight: theme.typography.fontWeightBold,
+    fontSize: { xs: theme.typography.pxToRem(20), md: theme.typography.pxToRem(24) },
+  });
+
   return (
     <Card
       sx={(theme) => ({
@@ -57,22 +94,25 @@ export function AnalyticsWidgetSummary({
           {title}
         </Typography>
         {/*
-         * A figure, not a heading — tabular numerals come from CssBaseline.
-         * Minimal's `h4` (700 / 1.5 / 20 -> 24 at md) has no step in Favbase's fixed
-         * scale, so it is overridden here; the theme scale is untouched (docs/31 Step 5).
+         * `[data-slot="kpi-value"]` always holds the final figure: screen
+         * readers, `overview-view.test.tsx` and the runtime probe
+         * (`docs/ui-baseline/app-runtime-check.mjs`) read it. While a count is
+         * set it is visually hidden and an `aria-hidden` twin shows the roll,
+         * so nobody hears the intermediate numbers.
          */}
         <Typography
           data-slot="kpi-value"
           variant="h4"
           component="p"
-          sx={(theme) => ({
-            mt: 1,
-            fontWeight: theme.typography.fontWeightBold,
-            fontSize: { xs: theme.typography.pxToRem(20), md: theme.typography.pxToRem(24) },
-          })}
+          sx={count ? srOnly : valueSx}
         >
           {value}
         </Typography>
+        {count && (
+          <Typography aria-hidden variant="h4" component="p" sx={valueSx}>
+            {count.format(rolled)}
+          </Typography>
+        )}
         {caption && (
           /**
            * Full `<color>.darker` ink, no `opacity`. Minimal dims this line, but

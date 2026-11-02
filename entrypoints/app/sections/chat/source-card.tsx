@@ -9,6 +9,7 @@ import { useTranslation } from '@/lib/i18n/use-translation';
 import { Iconify } from '../../components/iconify';
 import { collectionPlatformById } from '../../collection-platform-registry';
 import type { ChatSource } from './use-chat-agent';
+import { hoverLiftSx, hoverLiftTransition } from '../../utils/hover-lift';
 
 /**
  * Compact source cards under an assistant answer. Each card shows the platform
@@ -92,12 +93,15 @@ function SourceCardItem({ source, openLabel }: SourceCardItemProps) {
     bgcolor: theme.vars.palette.background.neutral,
     color: theme.vars.palette.text.primary,
     textAlign: 'left' as const,
-    transition: theme.transitions.create(['border-color', 'background-color', 'transform']),
+    transition: hoverLiftTransition(theme, ['border-color', 'background-color']),
     ...(canOpen && {
-      '&:hover': {
-        borderColor: varAlpha(theme.vars.palette.text.primaryChannel, 0.24),
-        bgcolor: theme.vars.palette.action.hover,
-      },
+      ...hoverLiftSx(theme, {
+        distance: 2,
+        hover: {
+          borderColor: varAlpha(theme.vars.palette.text.primaryChannel, 0.24),
+          bgcolor: theme.vars.palette.action.hover,
+        },
+      }),
       '&:active': { transform: 'translateY(1px)' },
       '&.Mui-focusVisible': {
         outline: `2px solid ${theme.vars.palette.primary.main}`,

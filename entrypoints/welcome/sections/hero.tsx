@@ -23,7 +23,7 @@ import { Iconify } from '@/entrypoints/app/components/iconify';
 import { FadeIn } from '../components/fade-in';
 import { MotionBox } from '../components/motion-box';
 import { OrbitCore } from '../components/orbit-core';
-import { varFade, MotionContainer } from '../components/animate';
+import { varFade, transitionEnter, MotionContainer } from '../components/animate';
 import { ctaGlowShadow, Headline, SectionCaption } from '../components/section-shell';
 
 /** Two slow-drifting colour blobs behind the fold. Decorative only. */
@@ -153,7 +153,7 @@ function ScrollHint({ label }: { label: string }) {
     <MotionBox
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      transition={{ delay: 1.2, duration: 0.8 }}
+      transition={transitionEnter({ delay: 1.2, duration: 0.8 })}
       sx={{
         position: 'absolute',
         left: '50%',

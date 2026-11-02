@@ -16,6 +16,7 @@ import { Iconify } from '@/entrypoints/app/components/iconify';
 
 import { FadeIn } from '../components/fade-in';
 import { MotionBox } from '../components/motion-box';
+import { transitionEnter } from '../components/animate';
 import { FeatureList } from '../components/feature-list';
 import { useTypewriter } from '../hooks/use-typewriter';
 import { FloatLine, FloatPlusIcon } from '../components/svg-elements';
@@ -139,7 +140,7 @@ function ChatDemo() {
           <MotionBox
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45 }}
+            transition={transitionEnter({ duration: 0.45 })}
             sx={(theme) => ({
               alignSelf: 'flex-end',
               maxWidth: '86%',
@@ -161,7 +162,7 @@ function ChatDemo() {
           <MotionBox
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35 }}
+            transition={transitionEnter({ duration: 0.35 })}
             sx={{ display: 'flex' }}
           >
             <ToolCallRow done={phase >= PHASE.toolDone} />
@@ -208,7 +209,7 @@ function ChatDemo() {
                       key={source.labelKey}
                       initial={{ opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: i * 0.12, duration: 0.4 }}
+                      transition={transitionEnter({ delay: i * 0.12, duration: 0.4 })}
                       sx={(theme) => ({
                         display: 'flex',
                         alignItems: 'center',

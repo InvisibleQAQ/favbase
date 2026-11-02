@@ -20,6 +20,7 @@ import {
 
 import { readinessFor } from '../landing';
 import { FadeIn } from '../components/fade-in';
+import { varFade, hoverLift, MotionViewport, HOVER_LIFT_TRANSITION } from '../components/animate';
 import { MotionBox, MotionButtonBase } from '../components/motion-box';
 import { useOnboardingExit } from '../use-onboarding-exit';
 import { FloatLine, FloatPlusIcon } from '../components/svg-elements';
@@ -58,9 +59,9 @@ function PlatformCard({
     <MotionButtonBase
       onClick={onToggle}
       aria-pressed={selected}
-      whileHover={{ y: -4 }}
+      whileHover={hoverLift}
       whileTap={{ scale: 0.98 }}
-      transition={{ type: 'spring', stiffness: 340, damping: 24 }}
+      transition={HOVER_LIFT_TRANSITION}
       sx={(theme) => ({
         position: 'relative',
         width: 1,
@@ -189,19 +190,22 @@ export function PlatformPicker() {
         </FadeIn>
       </Box>
 
-      <Grid container spacing={2} sx={{ mt: { xs: 4, md: 6 } }}>
-        {collectionPlatformRegistry.map((platform, index) => (
-          <Grid key={platform.id} size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: 'flex' }}>
-            <FadeIn delay={0.05 * index} y={22} sx={{ width: 1, display: 'flex' }}>
-              <PlatformCard
-                platform={platform}
-                selected={picked.includes(platform.id)}
-                onToggle={() => toggle(platform.id)}
-              />
-            </FadeIn>
-          </Grid>
-        ))}
-      </Grid>
+      {/* Homogeneous list: `varContainer` staggers the cards, no per-index delay. */}
+      <MotionViewport viewport={{ amount: 0.2 }} sx={{ mt: { xs: 4, md: 6 } }}>
+        <Grid container spacing={2}>
+          {collectionPlatformRegistry.map((platform) => (
+            <Grid key={platform.id} size={{ xs: 12, sm: 6, md: 4 }} sx={{ display: 'flex' }}>
+              <MotionBox variants={varFade('inUp', { distance: 22 })} sx={{ width: 1, display: 'flex' }}>
+                <PlatformCard
+                  platform={platform}
+                  selected={picked.includes(platform.id)}
+                  onToggle={() => toggle(platform.id)}
+                />
+              </MotionBox>
+            </Grid>
+          ))}
+        </Grid>
+      </MotionViewport>
 
       <FadeIn
         delay={0.1}

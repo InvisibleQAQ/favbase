@@ -9,6 +9,8 @@ import CardActionArea, { cardActionAreaClasses } from '@mui/material/CardActionA
 import Skeleton from '@mui/material/Skeleton';
 import Typography from '@mui/material/Typography';
 
+import { hoverLiftSx, hoverLiftTransition } from '../../utils/hover-lift';
+
 export interface CollectionCardMedia {
   /** Cover / thumbnail URL. Missing or failing to load shows `fallbackIcon`. */
   src?: string | null;
@@ -325,15 +327,16 @@ export function CollectionCard({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        transition: theme.transitions.create(['background-color', 'box-shadow'], {
-          duration: theme.transitions.duration.shortest,
-        }),
+        transition: hoverLiftTransition(theme, ['background-color', 'box-shadow']),
         ...(disabled
           ? {
               bgcolor: theme.vars.palette.background.neutral,
               '& [data-slot="media"]': { filter: 'grayscale(1)', opacity: 0.64 },
             }
-          : { '&:hover': { bgcolor: theme.vars.palette.background.neutral } }),
+          : openable
+            ? // Only a card that opens something rises: the lift promises a click.
+              hoverLiftSx(theme, { hover: { bgcolor: theme.vars.palette.background.neutral } })
+            : { '&:hover': { bgcolor: theme.vars.palette.background.neutral } }),
       })}
     >
       {openable ? (
