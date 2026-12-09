@@ -311,4 +311,122 @@ describe('ConversationRuntime live sources', () => {
     expect(runtime.getSnapshot().streamingSources).toEqual([]);
     expect(runtime.getSnapshot().messages.at(-1)?.sources).toHaveLength(1);
   });
+
+  it('reports noAnswer when a turn ends on a tool call without any text', async () => {
+    const store = createStore();
+    const createStream = vi.fn(async () => ({
+      fullStream: (async function* () {
+        yield { type: 'tool-call' as const, toolName: 'searchKnowledgeBase' };
+        yield { type: 'finish' as const, finishReason: 'tool-calls' };
+      })(),
+      response: Promise.resolve({ messages: [] }),
+    }));
+    const runtime = createConversationRuntime({ store, createStream });
+
+    await runtime.send('Question', {} as LanguageModel);
+
+    expect(runtime.getSnapshot()).toMatchObject({ status: 'error', errorKind: 'noAnswer' });
+    expect(store.save).toHaveBeenCalled();
+  });
+
+  it('reports noAnswer even when the capped turn wrote a preamble', async () => {
+    const createStream = vi.fn(async () => ({
+      fullStream: (async function* () {
+        yield { type: 'text-delta' as const, text: 'Let me search.' };
+        yield { type: 'tool-call' as const, toolName: 'searchKnowledgeBase' };
+        yield { type: 'finish' as const, finishReason: 'tool-calls' };
+      })(),
+      response: Promise.resolve({ messages: [] }),
+    }));
+    const runtime = createConversationRuntime({ store: createStore(), createStream });
+
+    await runtime.send('Question', {} as LanguageModel);
+
+    expect(runtime.getSnapshot()).toMatchObject({ status: 'error', errorKind: 'noAnswer' });
+    expect(runtime.getSnapshot().messages.at(-1)).toMatchObject({ content: 'Let me search.' });
+  });
+
+  it('stays quiet when Stop ends a stream without throwing', async () => {
+    // ai@6 aborted after a finished step: fullStream ends on an `abort`
+    // part and `response` resolves, so this is the success path.
+    let runtime!: ReturnType<typeof createConversationRuntime>;
+    const createStream = vi.fn(async () => ({
+      fullStream: (async function* () {
+        yield { type: 'tool-call' as const, toolName: 'searchKnowledgeBase' };
+        runtime.stop();
+        yield { type: 'abort' as const };
+      })(),
+      response: Promise.resolve({ messages: [] }),
+    }));
+    runtime = createConversationRuntime({ store: createStore(), createStream });
+
+    await runtime.send('Question', {} as LanguageModel);
+
+    expect(runtime.getSnapshot()).toMatchObject({ status: 'idle', errorKind: null });
+  });
+
+  it('reports an empty reply that did not stop on a tool call as generic', async () => {
+    const createStream = vi.fn(async () => ({
+      fullStream: (async function* () {
+        yield { type: 'finish' as const, finishReason: 'content-filter' };
+      })(),
+      response: Promise.resolve({ messages: [] }),
+    }));
+    const runtime = createConversationRuntime({ store: createStore(), createStream });
+
+    await runtime.send('Question', {} as LanguageModel);
+
+    expect(runtime.getSnapshot()).toMatchObject({ status: 'error', errorKind: 'generic' });
+  });
+
+  it("feeds the model without older turns' tool rounds but persists them", async () => {
+    const toolTurn = (n: number): ModelMessage[] => [
+      { role: 'user', content: `q${n}` },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool-call', toolCallId: `c${n}`, toolName: 'searchKnowledgeBase', input: {} }],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: `c${n}`,
+            toolName: 'searchKnowledgeBase',
+            output: { type: 'json', value: { count: 0, results: [] } },
+          },
+        ],
+      },
+      { role: 'assistant', content: `a${n}` },
+    ];
+    const stored: ChatConversation = {
+      id: 'a',
+      title: 'q1',
+      modelMessages: [...toolTurn(1), ...toolTurn(2)],
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const store = createStore({ load: vi.fn(async () => stored) });
+    let fed: ModelMessage[] = [];
+    const createStream = vi.fn(async ({ messages }: { messages: ModelMessage[] }) => {
+      fed = messages;
+      return {
+        fullStream: (async function* () {
+          yield { type: 'text-delta' as const, text: 'a3' };
+        })(),
+        response: Promise.resolve({ messages: [{ role: 'assistant' as const, content: 'a3' }] }),
+      };
+    });
+    const runtime = createConversationRuntime({ store, createStream });
+
+    await runtime.switchConversation('a');
+    await runtime.send('q3', {} as LanguageModel);
+
+    const roles = (msgs: ModelMessage[]) => msgs.map((m) => m.role).join(',');
+    expect(roles(fed)).toBe('user,assistant,user,assistant,tool,assistant,user');
+    const saved = vi.mocked(store.save).mock.calls.at(-1)?.[0] as ChatConversation;
+    expect(roles(saved.modelMessages)).toBe(
+      'user,assistant,tool,assistant,user,assistant,tool,assistant,user,assistant',
+    );
+  });
 });

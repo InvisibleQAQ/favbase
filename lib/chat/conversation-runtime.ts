@@ -8,6 +8,7 @@ import {
   listConversations,
   loadConversation,
   modelMessageText,
+  pruneEarlierToolCalls,
   saveConversation,
   trimMessages,
   type ChatConversation,
@@ -29,7 +30,13 @@ export interface ChatDisplayMessage {
 }
 
 export type ChatStatus = 'idle' | 'not-configured' | 'streaming' | 'error';
-export type ChatErrorKind = 'network' | 'generic';
+/**
+ * `noAnswer`: the turn finished without error and without text because the
+ * run stopped on a tool call, i.e. the model was still calling tools when the
+ * step cap hit (`agent.ts` `MAX_STEPS`). An empty reply for any other finish
+ * reason is `generic`.
+ */
+export type ChatErrorKind = 'network' | 'generic' | 'noAnswer';
 export type ToolKind = 'search' | 'read' | 'listTags';
 export type ToolPhase =
   | 'input-streaming'
@@ -77,6 +84,8 @@ export interface ConversationStreamResult {
     toolName?: string;
     output?: unknown;
     error?: unknown;
+    /** On the `finish` part: why the whole multi-step run stopped. */
+    finishReason?: string;
   }>;
   response: PromiseLike<{ messages: ModelMessage[] }>;
 }
@@ -485,11 +494,12 @@ export function createConversationRuntime({
       });
 
       let draft = '';
+      let finishReason: string | undefined;
       const turnSources: ChatSource[] = [];
       try {
         const stream = await createStream({
           model,
-          messages: trimMessages(modelMessages),
+          messages: trimMessages(pruneEarlierToolCalls(modelMessages)),
           now: now(),
           abortSignal: controller.signal,
         });
@@ -525,6 +535,8 @@ export function createConversationRuntime({
           } else if (part.type === 'tool-error') {
             const kind = toolKind(part.toolName);
             if (kind) patch({ toolActivity: { kind, phase: 'output-error' } });
+          } else if (part.type === 'finish') {
+            finishReason = part.finishReason;
           } else if (part.type === 'error') {
             throw part.error;
           }
@@ -542,8 +554,22 @@ export function createConversationRuntime({
         };
         activeConversation = completed;
         const sources = dedupeSources(turnSources);
+        // A Stop after a finished step does not throw: the stream just ends
+        // with an `abort` part, so a user stop also lands here. Otherwise,
+        // ending on a tool call means the step cap cut the model off
+        // mid-search (any preamble text it wrote is not an answer), and no
+        // text at all would look like a hang.
+        const answered = draft.trim().length > 0;
+        const errorKind: ChatErrorKind | null = controller.signal.aborted
+          ? null
+          : finishReason === 'tool-calls'
+            ? 'noAnswer'
+            : answered
+              ? null
+              : 'generic';
         patch({
-          status: 'idle',
+          status: errorKind ? 'error' : 'idle',
+          errorKind,
           messages: draft.trim()
             ? [
                 ...snapshot.messages,

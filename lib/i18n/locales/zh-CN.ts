@@ -371,6 +371,7 @@ const zhCN = {
   'chat.llmNotConfigured': '尚未配置大语言模型，请先在「设置 → AI 配置」中填写并测试连接。',
   'chat.errorGeneric': '生成回答失败，请稍后重试。',
   'chat.errorNetwork': '网络请求失败，请检查网络或模型服务地址后重试。',
+  'chat.errorNoAnswer': '这一轮的工具调用步数用完了，还没来得及作答。可以把问题拆小一些，或者缩小范围后再问。',
   'chat.stop': '停止',
   'chat.emptyHint': '向你的知识库提问，助手会检索你的收藏并附上来源。',
   'chat.toolSearching': '正在检索知识库…',

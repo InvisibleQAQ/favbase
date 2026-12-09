@@ -15,6 +15,7 @@ import {
   deriveTitle,
   listConversations,
   loadConversation,
+  pruneEarlierToolCalls,
   saveConversation,
   trimMessages,
   type ChatConversation,
@@ -177,5 +178,91 @@ describe('trimMessages (sliding window)', () => {
     ];
     const t2 = trimMessages(overflow, 3);
     expect(t2[0].role).toBe('user');
+  });
+});
+
+describe('pruneEarlierToolCalls (feed-side tool-result clearing)', () => {
+  /** One answered turn: question, a search round, then the cited answer. */
+  function turn(n: number): ModelMessage[] {
+    return [
+      { role: 'user', content: `q${n}` },
+      {
+        role: 'assistant',
+        // A reasoning model persists its reasoning next to the call.
+        content: [
+          { type: 'reasoning', text: `think ${n}` },
+          { type: 'tool-call', toolCallId: `c${n}`, toolName: 'searchKnowledgeBase', input: { query: `q${n}` } },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: `c${n}`,
+            toolName: 'searchKnowledgeBase',
+            output: { type: 'json', value: { count: 1 } },
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: `answer-think ${n}` },
+          { type: 'text', text: `a${n} [cite:item-${n}]` },
+        ],
+      },
+    ];
+  }
+  const textOf = (m: ModelMessage) =>
+    typeof m.content === 'string'
+      ? m.content
+      : m.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('') || null;
+  const toolCallIds = (msgs: ModelMessage[]) =>
+    msgs.flatMap((m) =>
+      typeof m.content === 'string'
+        ? []
+        : m.content.flatMap((p) => ('toolCallId' in p ? [p.toolCallId] : [])),
+    );
+
+  it('leaves a conversation with no turn older than the previous one untouched', () => {
+    const msgs = [...turn(1), userMsg('q2')];
+    expect(pruneEarlierToolCalls(msgs)).toBe(msgs);
+  });
+
+  it("drops older turns' tool rounds, keeps the previous turn's and every answer's text", () => {
+    const msgs = [...turn(1), ...turn(2), ...turn(3), userMsg('q4')];
+    const pruned = pruneEarlierToolCalls(msgs);
+
+    // c1 / c2 gone as pairs (call and result together), c3 kept as a pair.
+    expect(new Set(toolCallIds(pruned))).toEqual(new Set(['c3']));
+    expect(toolCallIds(pruned)).toHaveLength(2);
+    // The answers, and the citation ids in them, survive.
+    expect(pruned.map(textOf)).toEqual([
+      'q1',
+      'a1 [cite:item-1]',
+      'q2',
+      'a2 [cite:item-2]',
+      'q3',
+      null,
+      null,
+      'a3 [cite:item-3]',
+      'q4',
+    ]);
+    // Reasoning left alone by its pruned call goes; reasoning beside a kept
+    // answer text stays (the Responses API pairs them).
+    const reasoningTexts = pruned.flatMap((m) =>
+      typeof m.content === 'string'
+        ? []
+        : m.content.flatMap((p) => (p.type === 'reasoning' ? [p.text] : [])),
+    );
+    expect(reasoningTexts).toEqual([
+      'answer-think 1',
+      'answer-think 2',
+      'think 3',
+      'answer-think 3',
+    ]);
+    // Feed-side only: the input (what gets persisted) is not mutated.
+    expect(toolCallIds(msgs)).toHaveLength(6);
   });
 });

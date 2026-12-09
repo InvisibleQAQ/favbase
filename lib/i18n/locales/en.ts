@@ -381,6 +381,7 @@ const en: Record<LocaleKeys, string> = {
   'chat.llmNotConfigured': 'No language model configured yet. Set one up and test the connection under Settings → AI.',
   'chat.errorGeneric': 'Failed to generate an answer. Please try again.',
   'chat.errorNetwork': 'Network request failed. Check your connection or the model service URL and try again.',
+  'chat.errorNoAnswer': 'This turn ran out of tool-call steps before it could answer. Try a narrower question, or split it into smaller ones.',
   'chat.stop': 'Stop',
   'chat.emptyHint': 'Ask your knowledge base — the assistant searches your collection and cites its sources.',
   'chat.toolSearching': 'Searching the knowledge base…',

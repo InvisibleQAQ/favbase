@@ -121,7 +121,11 @@ export function ChatWorkspace({ agent }: ChatWorkspaceProps) {
         {status === 'error' && (
           <Box sx={{ flexShrink: 0, px: { xs: 2, sm: 3, lg: 4 }, pt: 1.5 }}>
             <Alert severity="error" sx={{ maxWidth: CHAT_READING_WIDTH, mx: 'auto' }}>
-              {errorKind === 'network' ? t('chat.errorNetwork') : t('chat.errorGeneric')}
+              {errorKind === 'network'
+                ? t('chat.errorNetwork')
+                : errorKind === 'noAnswer'
+                  ? t('chat.errorNoAnswer')
+                  : t('chat.errorGeneric')}
             </Alert>
           </Box>
         )}

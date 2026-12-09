@@ -139,3 +139,40 @@ export function createConversation(): ChatConversation {
 export async function deleteConversation(db: FavbaseDb, id: string): Promise<void> {
   await db.delete(chatConversations).where(eq(chatConversations.id, id));
 }
+
+/** Parts an older turn loses when it is fed to the model again. */
+const TOOL_PART_TYPES = new Set(['tool-call', 'tool-result']);
+
+/**
+ * Drop the tool calls and tool results of every turn before the previous one,
+ * so they are not re-sent with each new question. A turn starts
+ * at a user message, so `messages` ending in the new question keeps the
+ * previous turn's tool rounds (a follow-up such as 「其他几条呢」 needs its
+ * uncited results) and the current one's. Older answers keep their text, and
+ * their citation markers keep the `item_id`s the model needs to call
+ * `getItemContent` again; `CHAT_SYSTEM_PROMPT` tells it so.
+ *
+ * Reasoning stays exactly as long as something else in its message stays. The
+ * OpenAI Responses adapter (`store` on by default) replays saved parts as
+ * `item_reference`s, and the API pairs a reasoning item with the item after
+ * it: a kept answer text needs its reasoning, and a reasoning left without its
+ * call is orphaned. So a message whose only survivors would be reasoning is
+ * removed whole, as is any message left empty; a call and its result always
+ * leave together.
+ *
+ * Feed-side only, like `trimMessages`: persisted `modelMessages` stay full,
+ * because display bubbles and source cards are rebuilt from them.
+ */
+export function pruneEarlierToolCalls(messages: ModelMessage[]): ModelMessage[] {
+  const userIndexes = messages.flatMap((m, i) => (m.role === 'user' ? [i] : []));
+  if (userIndexes.length < 3) return messages;
+  const previousTurnStart = userIndexes[userIndexes.length - 2];
+  const older = messages.slice(0, previousTurnStart).flatMap((message): ModelMessage[] => {
+    if (message.role === 'user' || message.role === 'system') return [message];
+    if (typeof message.content === 'string') return message.content ? [message] : [];
+    if (message.role === 'tool') return [];
+    const content = message.content.filter((part) => !TOOL_PART_TYPES.has(part.type));
+    return content.some((part) => part.type !== 'reasoning') ? [{ ...message, content }] : [];
+  });
+  return [...older, ...messages.slice(previousTurnStart)];
+}

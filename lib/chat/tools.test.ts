@@ -752,4 +752,34 @@ describe('chatTools', () => {
       expect(text).toContain('acquisition.total');
     });
   });
+
+  /**
+   * The retrieval-strategy rules in the system prompt. Each is checked inside
+   * its own bullet, so a rule cannot pass on a word another rule happens to use.
+   */
+  describe('model-facing retrieval strategy', () => {
+    const bulletWith = (token: string) =>
+      CHAT_SYSTEM_PROMPT.split('\n').find((line) => line.startsWith('- ') && line.includes(token));
+
+    it('splits independent sub-questions into parallel searches', () => {
+      expect(bulletWith('并行')).toContain('searchKnowledgeBase');
+    });
+
+    it('stops rephrasing once a rewrite returns the same items', () => {
+      expect(bulletWith('停止重查')).toContain('item_id');
+    });
+
+    it('answers only the supported part when retrieval covers part of the question', () => {
+      expect(bulletWith('一部分')).toMatch(/没找到依据/);
+    });
+
+    it("sends a follow-up on an earlier turn's citation to getItemContent", () => {
+      // pruneEarlierToolCalls drops those turns' tool results from the feed;
+      // the citation markers in the answers are what the model has left.
+      const bullet = bulletWith('上一轮之前');
+      expect(bullet).toContain('getItemContent');
+      expect(bullet).toContain('引用标记');
+    });
+  });
 });
+

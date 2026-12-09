@@ -57,6 +57,10 @@ Chat（Agentic RAG 知识库助手）的平台无关 lib：hybrid 检索、Knowl
 ## 会话
 
 - `agent.ts` 必须显式传 `stopWhen: stepCountIs(N)`：AI SDK v6 默认 `stepCountIs(1)`，不设就是工具调用后不作答的单步。
+- 最后一步（`prepareStep` 的 `MAX_STEPS - 1`）对所有 provider 追加 `FINAL_STEP_NOTICE`。
+- 硬 `toolChoice: 'none'` 只给 `openai.*` 与 `google.*` 白名单：Anthropic adapter 把它实现成删掉 `tools`，OpenAI-compatible 后端未必接受，最后一步 400 会丢掉整轮（docs/44 D1）。
+- 停在 tool call 上的一轮报 `noAnswer`（有开场白也算），其他空回复报 `generic`。Stop 在完成一步之后不会抛，走的是成功路径，所以先判 `controller.signal.aborted`。
+- `pruneEarlierToolCalls` 只在喂模型处、先于 `trimMessages` 调用，更早轮次的 tool-call / tool-result 删掉，保留上一轮和本轮的。reasoning 跟着所在消息走，只剩它的消息整条删：OpenAI Responses 会把 reasoning 与它后面的 item 配对重放（docs/44 D2）。system prompt「检索策略」的最后一条描述的就是它，改保留范围要同步改那条（docs/44 D2）。
 - 持久化的 `modelMessages`（含 tool-call / tool-result 轮次）是唯一事实源；display 气泡与来源卡片在加载时由 `conversation-runtime.ts` 重建，不另存。
 - `saveConversation` 存全量、不裁剪。滑窗 `trimMessages` 只在喂模型处调用（`conversation-runtime.ts`）。
 - `trimMessages` 会丢弃窗口开头的非 user 消息：脱离 tool-call 的孤立 tool-result 会被部分 provider 拒绝。
@@ -74,6 +78,7 @@ Chat（Agentic RAG 知识库助手）的平台无关 lib：hybrid 检索、Knowl
 - ICU 词典随 Chrome 版本变化时，旧索引的切分会和新 query 的切分对不上。目前没有分词指纹，也没有重切机制。
 - `idx_item_chunks_text_trgm`（v001）已经没有读者。迁移只做加法，所以先留着，是以后可以删的候选。
 - 没有标题臂：没有正文的收藏项，按标题也搜不到。
+- `getItemContent` 返回全文、不设上限，长转录稿整篇进上下文。加边界会改输出形状，是一次 CLI 发版（docs/44 P1）。
 - 没有校准过的相关度下限，也没有 reranker：`count` 几乎从不为 0，相关与否只能靠模型去读证据字段。
 
 ## 指针
