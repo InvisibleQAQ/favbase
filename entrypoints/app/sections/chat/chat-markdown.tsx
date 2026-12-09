@@ -7,6 +7,9 @@ import { varAlpha } from 'minimal-shared/utils';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { CITATION_HREF_PREFIX, ChatCitation, ChatCitationContext } from './chat-citation';
+import type { ChatSource } from './use-chat-agent';
+
 /**
  * Lightweight markdown renderer for assistant chat bubbles. Wraps `react-markdown`
  * + `remark-gfm` (tables / strikethrough / task lists) with MUI + theme-token
@@ -19,17 +22,32 @@ import remarkGfm from 'remark-gfm';
  */
 
 const markdownComponents: Components = {
-  a: ({ children, href, ...rest }) => (
-    <Link
-      {...rest}
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      sx={(theme) => ({ color: theme.vars.palette.text.accent })}
-    >
-      {children}
-    </Link>
-  ),
+  // Citation markers arrive as links to `#fb-cite-<n>` (see `chat-citation.tsx`);
+  // they render as superscripts, never as a fragment link.
+  a: ({ children, href, ...rest }) =>
+    href?.startsWith(CITATION_HREF_PREFIX) ? (
+      <ChatCitation n={Number(href.slice(CITATION_HREF_PREFIX.length))} />
+    ) : (
+      <Link
+        {...rest}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        sx={(theme) => ({ color: theme.vars.palette.text.accent })}
+      >
+        {children}
+      </Link>
+    ),
+  // A citation right after an ASCII `!` ("Great![1](#fb-cite-1)") parses as
+  // image syntax: give the `!` back and render the citation.
+  img: ({ src, alt, node: _node, ...rest }) =>
+    typeof src === 'string' && src.startsWith(CITATION_HREF_PREFIX) ? (
+      <>
+        !<ChatCitation n={Number(src.slice(CITATION_HREF_PREFIX.length))} />
+      </>
+    ) : (
+      <img src={src} alt={alt} {...rest} />
+    ),
   p: ({ children }) => (
     <Typography variant="body2" component="p" sx={{ my: 0.75, lineHeight: 1.6 }}>
       {children}
@@ -172,9 +190,16 @@ const remarkPlugins = [remarkGfm];
 
 interface ChatMarkdownProps {
   children: string;
+  /** Citation number → source for the `#fb-cite-<n>` links in `children`. */
+  citations?: ReadonlyMap<number, ChatSource>;
 }
 
-function ChatMarkdownImpl({ children }: ChatMarkdownProps) {
+/**
+ * The components stay module-level (stable identities) and citations reach
+ * them through context: per-answer components would remount the whole answer
+ * on every streamed token.
+ */
+function ChatMarkdownImpl({ children, citations }: ChatMarkdownProps) {
   return (
     <Box
       sx={{
@@ -183,9 +208,11 @@ function ChatMarkdownImpl({ children }: ChatMarkdownProps) {
         wordBreak: 'break-word',
       }}
     >
-      <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
-        {children}
-      </ReactMarkdown>
+      <ChatCitationContext value={citations ?? null}>
+        <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
+          {children}
+        </ReactMarkdown>
+      </ChatCitationContext>
     </Box>
   );
 }

@@ -6,7 +6,7 @@ import {
   type ConversationRuntime,
   type ConversationRuntimeSnapshot,
 } from '@/lib/chat/conversation-runtime';
-import { useSettings } from '@/lib/hooks/useSettings';
+import { deriveLlmDraft, useSettings } from '@/lib/hooks/useSettings';
 
 export type {
   ChatDisplayMessage,
@@ -21,6 +21,8 @@ export type {
 
 export interface UseChatAgentReturn extends ConversationRuntimeSnapshot {
   configured: boolean;
+  /** The configured chat model id, shown under the conversation title. */
+  modelName: string;
   loading: boolean;
   send: (text: string) => void;
   stop: () => void;
@@ -72,6 +74,7 @@ export function useChatAgent(): UseChatAgentReturn {
   return {
     ...snapshot,
     configured: isChatModelConfigured(settings),
+    modelName: deriveLlmDraft(settings).model,
     loading,
     send,
     stop,

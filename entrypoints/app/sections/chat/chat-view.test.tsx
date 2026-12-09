@@ -20,6 +20,7 @@ vi.mock('@/lib/i18n/use-translation', () => ({
 
 vi.mock('@/lib/i18n', () => ({
   formatDateTime: () => 'formatted date',
+  formatRelativeTime: () => 'relative time',
 }));
 
 const mediaState = vi.hoisted(() => ({ isLgUp: true }));
@@ -35,7 +36,10 @@ vi.mock('./chat-markdown', () => ({
   ChatMarkdown: ({ children }: { children: string }) => <span data-markdown>{children}</span>,
 }));
 
+import { MemoryRouter } from 'react-router-dom';
+
 import { ThemeProvider } from '../../theme/theme-provider';
+import { settingsPath } from '../settings/settings-nav';
 import { ChatWorkspace } from './chat-view';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,11 +50,13 @@ const agent = {
     { id: 'answer-1', role: 'assistant' as const, content: 'Stored answer' },
   ],
   streamingText: '',
+  streamingSources: [],
   toolActivity: null,
   status: 'idle' as const,
   errorKind: null,
   isStreaming: false,
   configured: true,
+  modelName: 'test-model',
   loading: false,
   send: vi.fn(),
   stop: vi.fn(),
@@ -376,5 +382,164 @@ describe('ChatWorkspace', () => {
       '[data-slot="chat-messages"] .simplebar-content-wrapper',
     );
     expect(scrollable).not.toBeNull();
+  });
+  it('puts the route h1 above the chat card and names the open conversation in its header', () => {
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace agent={agent} />
+        </ThemeProvider>,
+      );
+    });
+
+    const card = container.querySelector('section[aria-label="chat.title"]');
+    const header = container.querySelector('[data-slot="chat-header"]');
+    expect(card).not.toBeNull();
+    expect(card?.querySelector('h1')).toBeNull();
+    expect(header?.textContent).toContain('Stored conversation');
+    expect(header?.textContent).toContain('test-model');
+  });
+
+  it('filters the conversation list by title and says when nothing matches', () => {
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace
+            agent={{
+              ...agent,
+              conversations: [
+                ...agent.conversations,
+                { id: 'conversation-2', title: 'Pgvector tuning', createdAt: 3, updatedAt: 4 },
+              ],
+            }}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    const rail = container.querySelector('[data-slot="chat-nav"]')!;
+    const search = rail.querySelector<HTMLInputElement>('input[aria-label="chat.searchConversations"]');
+    expect(search).not.toBeNull();
+    expect(rail.querySelectorAll('li')).toHaveLength(2);
+
+    const typeQuery = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(search, value);
+      search!.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    act(() => typeQuery('PGVECTOR'));
+    expect(rail.querySelectorAll('li')).toHaveLength(1);
+    expect(rail.querySelector('li')?.textContent).toContain('Pgvector tuning');
+
+    act(() => typeQuery('nothing like this'));
+    expect(rail.querySelectorAll('li')).toHaveLength(0);
+    expect(rail.textContent).toContain('chat.noSearchResults');
+  });
+
+  it('sends a starter question from the empty conversation', () => {
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace agent={{ ...agent, messages: [] }} />
+        </ThemeProvider>,
+      );
+    });
+
+    const suggestions = container.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="chat-empty"] ul[aria-label="chat.suggestionsLabel"] button',
+    );
+    expect(suggestions.length).toBeGreaterThan(0);
+
+    act(() => suggestions[0].dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(agent.send).toHaveBeenCalledWith(suggestions[0].textContent);
+  });
+
+  it('offers copy only on settled answers and a typing indicator while waiting', () => {
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace agent={{ ...agent, isStreaming: true, streamingText: '' }} />
+        </ThemeProvider>,
+      );
+    });
+
+    const log = container.querySelector('[data-slot="chat-messages"]')!;
+    const answers = log.querySelectorAll('[data-role="assistant"]');
+    expect(answers).toHaveLength(2);
+    expect(answers[0].querySelector('button[aria-label="chat.copyAnswer"]')).not.toBeNull();
+    expect(answers[1].querySelector('button[aria-label="chat.copyAnswer"]')).toBeNull();
+    expect(answers[1].querySelector('[data-slot="typing-indicator"]')?.getAttribute('aria-label')).toBe(
+      'chat.thinking',
+    );
+  });
+  it('resolves citation markers against every source retrieved earlier in the conversation', () => {
+    const source = { itemId: 'item-1', title: 'Saved post', url: 'https://x/1', platform: 'github' };
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace
+            agent={{
+              ...agent,
+              messages: [
+                { id: 'q1', role: 'user' as const, content: 'First' },
+                { id: 'a1', role: 'assistant' as const, content: 'One [cite:item-1]', sources: [source] },
+                { id: 'q2', role: 'user' as const, content: 'Tell me more' },
+                // Answered from getItemContent alone: no search, no sources of its own.
+                { id: 'a2', role: 'assistant' as const, content: 'More [cite:item-1] [cite:ghost]' },
+              ],
+            }}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    const answers = container.querySelectorAll('[data-role="assistant"] [data-markdown]');
+    expect(answers[0].textContent).toBe('One[1](#fb-cite-1)');
+    expect(answers[1].textContent).toBe('More[1](#fb-cite-1)');
+  });
+  it('turns an unconfigured model into a call to action on the LLM settings leaf', () => {
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <ThemeProvider>
+            <ChatWorkspace agent={{ ...agent, configured: false }} />
+          </ThemeProvider>
+        </MemoryRouter>,
+      );
+    });
+
+    expect(container.textContent).toContain('chat.llmNotConfiguredTitle');
+    const action = container.querySelector('a[href]');
+    expect(action?.getAttribute('href')).toBe(settingsPath('ai/llm'));
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelectorAll('h1')).toHaveLength(1);
+  });
+  it('copies an answer with numbered citations and its references, not raw markers', async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const source = { itemId: 'item-1', title: 'Saved post', url: 'https://x/1', platform: 'github' };
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <ChatWorkspace
+            agent={{
+              ...agent,
+              messages: [
+                { id: 'q1', role: 'user' as const, content: 'First' },
+                { id: 'a1', role: 'assistant' as const, content: 'One [cite:item-1]', sources: [source] },
+              ],
+            }}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    const copy = container.querySelector<HTMLButtonElement>('button[aria-label="chat.copyAnswer"]');
+    await act(async () => {
+      copy?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith('One[1]\n\nchat.referencesTitle\n[1] Saved post https://x/1');
   });
 });

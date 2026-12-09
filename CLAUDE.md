@@ -99,6 +99,7 @@
 | 抖音 | `docs/33_douyin-collection-platform-manual-2026-10-03.md` §1–§3 |
 | 抖音的字幕 / 转录 / 打标签接入（内容模型翻转） | `docs/37_douyin-transcription-manual-2026-10-08.md` §1 决策、§2 否决清单、§3 铁律 |
 | app.html 的主题、shell、共享原语、Dashboard、Settings、Chat 外壳 | `docs/25_app-ui-minimal-alignment-manual-2026-09-01.md` 对应 Step 的偏离与勘误，附录 C、D |
+| Chat 页对照 minimals.cc 的形态、论文式引用 | `docs/43_chat-minimal-modernization-and-citations-2026-12-09.md` §1 决策、§2 否决 |
 | app.html / welcome.html 对照 Minimal 的视觉保真度；截扩展页的方法 | `docs/31_minimal-ui-polish-2026-09-27.md`（§1 截图步骤，§3 未定项） |
 | welcome.html 的外壳与动画 | `docs/28_welcome-minimal-alignment-2026-09-08.md` §3 拒绝清单 |
 | welcome 截图画廊（`product-tour.tsx`、`public/assets/images/welcome/`） | `docs/35_welcome-real-screenshots-2026-10-03.md` |

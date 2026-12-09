@@ -75,11 +75,11 @@ describe('SourceCards', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders sources as a named list with interaction only on openable items', () => {
+  it('lists every retrieved source, unnumbered, when the answer cites none', () => {
     act(() => {
       root.render(
         <ThemeProvider>
-          <SourceCards sources={sources} />
+          <SourceCards cited={[]} others={sources} />
         </ThemeProvider>,
       );
     });
@@ -97,7 +97,7 @@ describe('SourceCards', () => {
     act(() => {
       root.render(
         <ThemeProvider>
-          <SourceCards sources={sources} />
+          <SourceCards cited={[]} others={sources} />
         </ThemeProvider>,
       );
     });
@@ -109,5 +109,25 @@ describe('SourceCards', () => {
       '_blank',
       'noopener,noreferrer',
     );
+  });
+  it('numbers cited sources as references and tucks the rest behind a disclosure', () => {
+    act(() => {
+      root.render(
+        <ThemeProvider>
+          <SourceCards cited={[sources[0]]} others={[sources[1]]} />
+        </ThemeProvider>,
+      );
+    });
+
+    const references = container.querySelector('ol[aria-label="chat.referencesTitle"]');
+    expect(references?.querySelectorAll(':scope > li')).toHaveLength(1);
+    expect(references?.textContent).toContain('[1]');
+    expect(container.querySelector('ul[aria-label="chat.sourcesTitle:1"]')).toBeNull();
+
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+    expect(toggle?.textContent).toContain('chat.moreRetrieved:1');
+    act(() => toggle?.click());
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('ul[aria-label="chat.sourcesTitle:1"]')).not.toBeNull();
   });
 });

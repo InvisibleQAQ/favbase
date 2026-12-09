@@ -1,13 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { ThemeProvider } from '../../theme/theme-provider';
-import { ChatMarkdown } from './chat-markdown';
+vi.mock('@/lib/i18n/use-translation', () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, string | number>) =>
+      params ? `${key}:${Object.values(params).join('|')}` : key,
+  }),
+}));
 
-function render(md: string): string {
+import { ThemeProvider } from '../../theme/theme-provider';
+import { resolveCitations } from '@/lib/chat/citations';
+
+import { citationHref } from './chat-citation';
+import { ChatMarkdown } from './chat-markdown';
+import type { ChatSource } from './use-chat-agent';
+
+function render(md: string, citations?: ReadonlyMap<number, ChatSource>): string {
   return renderToStaticMarkup(
     <ThemeProvider>
-      <ChatMarkdown>{md}</ChatMarkdown>
+      <ChatMarkdown citations={citations}>{md}</ChatMarkdown>
     </ThemeProvider>,
   );
 }
@@ -65,5 +76,23 @@ describe('ChatMarkdown', () => {
   ])('tolerates incomplete streaming markdown: %s', (markdown) => {
     expect(() => render(markdown)).not.toThrow();
     expect(render(markdown)).toContain('streaming');
+  });
+  it('renders a resolved citation as a superscript linking to the source, never as a fragment', () => {
+    const source = { itemId: 'i1', title: 'Saved post', url: 'https://example.com/p', platform: 'github' };
+    const html = render(`Claim[1](${citationHref(1)}) and[2](${citationHref(2)})`, new Map([[1, source]]));
+    expect(html).toContain('data-slot="chat-citation"');
+    expect(html).toContain('href="https://example.com/p"');
+    expect(html).toContain('>[1]</a></sup>');
+    expect(html).not.toContain('#fb-cite-');
+    // Citation 2 has no source: it renders nothing rather than a dead link.
+    expect(html.match(/data-slot="chat-citation"/g)).toHaveLength(1);
+  });
+  it('keeps a citation that follows an exclamation mark a citation, not an image', () => {
+    const source = { itemId: 'i1', title: 'Saved post', url: 'https://example.com/p', platform: 'github' };
+    const { text, cited } = resolveCitations('Great! [cite:i1]', [source], (n) => `[${n}](${citationHref(n)})`);
+    const html = render(text, new Map(cited.map((s, i) => [i + 1, s])));
+    expect(html).not.toContain('<img');
+    expect(html).toContain('Great!');
+    expect(html).toContain('data-slot="chat-citation"');
   });
 });

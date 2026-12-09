@@ -22,6 +22,7 @@ Chat（Agentic RAG 知识库助手）的平台无关 lib：hybrid 检索、Knowl
 
 - 平台清单与 content kind 清单一律派生（`PLATFORM_LIST`、`CONTENT_KIND_LIST`、`CHAT_SYSTEM_PROMPT`），不得手写：手写清单会让 zod enum 接受新平台、而文本仍只说旧的，模型永不按新平台过滤。
 - 清单用平台 id 不用显示名：显示名是 `entrypoints/app/` 侧的 `LocaleKeys`，`lib/` 引不到。
+- 引用标记 `[cite:<item_id>]` 的语法只在 `citations.ts` 一处，`CHAT_SYSTEM_PROMPT` 插值它，app 用同一个解析器（docs/43 D8）。它依赖 `searchKnowledgeBase` 的 `item_id` 字段：改名或改语法，所有引用都会静默失效。守卫在 `tools.test.ts`。
 - 工具的盲区（读不到的状态、刻意不做的能力、不可知的分母）必须写进 description / system prompt，并写明模型下一步该做什么；只写在代码注释里等于没写（`.trellis/spec/guides/silent-failure-thinking-guide.md` Gotcha 2）。
 - 盲区守卫要从工具实际调用的函数派生再对账文本，不手写限制清单。模型面守卫全部放在 `tools.test.ts` 一个文件里，别拆到 `prompts.test.ts`。
 - `top_k` 与 `listTags` 的 `limit`，范围与默认值各只有 `tools.ts` 的不导出常量一处事实源，zod 链、describe 串与 `listTags` 的 `hint` 都由它们拼。手写副本是 SKILL.md 各别名 synopsis 的 `--limit <min-max>` 和 Workflow 第 1 步的 tags 默认值，由 `tests/agent-bridge-cli-aliases.test.ts` 按 `positive-integer` 别名 flag 逐个对账。
@@ -59,6 +60,7 @@ Chat（Agentic RAG 知识库助手）的平台无关 lib：hybrid 检索、Knowl
 - 持久化的 `modelMessages`（含 tool-call / tool-result 轮次）是唯一事实源；display 气泡与来源卡片在加载时由 `conversation-runtime.ts` 重建，不另存。
 - `saveConversation` 存全量、不裁剪。滑窗 `trimMessages` 只在喂模型处调用（`conversation-runtime.ts`）。
 - `trimMessages` 会丢弃窗口开头的非 user 消息：脱离 tool-call 的孤立 tool-result 会被部分 provider 拒绝。
+- snapshot 的 `streamingSources` 是本轮已检索的来源（去重），供流式时的行内引用使用。每处清空 `streamingText` 的地方都要同时清空它，否则上一轮的来源会漏进下一轮。
 - `conversation-runtime.ts` 是会话异步所有权的唯一 owner：单调 generation 让过期的 load / stream / finally 无权提交。
 - 主动 `stop` 不撤销 owner，partial answer 仍折回原会话并持久化；switch / new / 删除当前会话才撤权并 abort。
 - 同一会话的 save / delete 串行，delete tombstone 保证删除是最终 mutation。守卫：`conversation-runtime.test.ts`。
@@ -76,5 +78,5 @@ Chat（Agentic RAG 知识库助手）的平台无关 lib：hybrid 检索、Knowl
 
 ## 指针
 
-- 来源卡片跳转、tool-call 四态渲染：`entrypoints/app/sections/chat/CLAUDE.md`。
+- 引用渲染、来源跳转、tool-call 四态渲染：`entrypoints/app/sections/chat/CLAUDE.md`。
 - Agent Bridge 的 tool registry 与协议：`lib/agent-bridge/CLAUDE.md`。

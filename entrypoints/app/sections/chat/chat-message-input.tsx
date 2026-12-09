@@ -3,6 +3,7 @@ import { useState } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import InputBase from '@mui/material/InputBase';
+import Tooltip from '@mui/material/Tooltip';
 
 import { useTranslation } from '@/lib/i18n/use-translation';
 import { Iconify } from '../../components/iconify';
@@ -14,10 +15,16 @@ interface ChatMessageInputProps {
   onStop: () => void;
 }
 
+/** Round icon action, skinned by the theme's own Button variants. */
+const ROUND_ACTION_SX = { flexShrink: 0, minWidth: 0, width: 36, height: 36, p: 0, borderRadius: '50%' };
+
 /**
  * Composer: Minimal's 56px `InputBase` bar with the top divider, minus its
  * attachment / emoji / microphone buttons — those back no Favbase feature and
- * fake buttons are worse than none.
+ * fake buttons are worse than none. Send and stop sit where Minimal's trailing
+ * icons do, as round icon buttons named by `aria-label`; they are `Button`s,
+ * not `IconButton`s, so the theme's contained / soft primary skins (and their
+ * contrast fixes) apply unchanged.
  *
  * Keyboard contract (unchanged): **Enter sends; Shift+Enter breaks the line;
  * Ctrl/⌘+Enter splices one in at the caret; Enter mid-IME-composition does
@@ -91,28 +98,35 @@ export function ChatMessageInput({ isStreaming, onSend, onStop }: ChatMessageInp
         />
 
         {isStreaming ? (
-          <Button
-            type="button"
-            size="small"
-            variant="soft"
-            color="primary"
-            onClick={onStop}
-            startIcon={<Iconify icon="solar:stop-bold" width={17} />}
-            sx={{ flexShrink: 0 }}
-          >
-            {t('chat.stop')}
-          </Button>
+          <Tooltip title={t('chat.stop')}>
+            <Button
+              type="button"
+              variant="soft"
+              color="primary"
+              aria-label={t('chat.stop')}
+              onClick={onStop}
+              sx={ROUND_ACTION_SX}
+            >
+              <Iconify icon="solar:stop-bold" width={18} />
+            </Button>
+          </Tooltip>
         ) : (
-          <Button
-            type="submit"
-            size="small"
-            variant="contained"
-            color="primary"
-            disabled={!value.trim()}
-            sx={{ flexShrink: 0 }}
-          >
-            {t('chat.send')}
-          </Button>
+          // A disabled button fires no pointer events, so the Tooltip needs a
+          // wrapper to listen on.
+          <Tooltip title={t('chat.send')}>
+            <Box component="span" sx={{ display: 'inline-flex', flexShrink: 0 }}>
+              <Button
+                type="submit"
+                variant="contained"
+                color="primary"
+                aria-label={t('chat.send')}
+                disabled={!value.trim()}
+                sx={ROUND_ACTION_SX}
+              >
+                <Iconify icon="eva:arrow-upward-fill" width={20} />
+              </Button>
+            </Box>
+          </Tooltip>
         )}
       </Box>
     </Box>

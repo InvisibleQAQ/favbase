@@ -1,12 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 
 import Stack from '@mui/material/Stack';
 
 import { useTranslation } from '@/lib/i18n/use-translation';
-import { EmptyContent } from '../../components/empty-content';
 import { Scrollbar } from '../../components/scrollbar';
+import { ChatEmptyState } from './chat-empty-states';
 import { ChatMessageItem } from './chat-message-item';
-import type { ChatDisplayMessage, ToolActivity } from './use-chat-agent';
+import type { ChatDisplayMessage, ChatSource, ToolActivity } from './use-chat-agent';
 
 /** Reading track shared by messages, the error alert and the composer. */
 export const CHAT_READING_WIDTH = 760;
@@ -14,8 +14,12 @@ export const CHAT_READING_WIDTH = 760;
 interface ChatMessageListProps {
   messages: ChatDisplayMessage[];
   streamingText: string;
+  /** Sources the streaming turn has retrieved so far. */
+  streamingSources: ChatSource[];
   toolActivity: ToolActivity | null;
   isStreaming: boolean;
+  /** A starter question was picked from the empty state. */
+  onSuggestion: (text: string) => void;
 }
 
 /**
@@ -26,8 +30,10 @@ interface ChatMessageListProps {
 export function ChatMessageList({
   messages,
   streamingText,
+  streamingSources,
   toolActivity,
   isStreaming,
+  onSuggestion,
 }: ChatMessageListProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -35,6 +41,26 @@ export function ChatMessageList({
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [messages, streamingText, toolActivity]);
+
+  // Citation pools: for each message, every source retrieved up to and
+  // including it (see `ChatMessageItem`'s `citationPool`). Memoized so a
+  // settled answer's pool keeps its identity while the next turn streams.
+  const pools = useMemo(() => {
+    const seen = new Map<string, ChatSource>();
+    return messages.map((message) => {
+      for (const source of message.sources ?? []) {
+        if (!seen.has(source.itemId)) seen.set(source.itemId, source);
+      }
+      return [...seen.values()];
+    });
+  }, [messages]);
+  const streamingPool = useMemo(() => {
+    const seen = new Map((pools.at(-1) ?? []).map((source) => [source.itemId, source]));
+    for (const source of streamingSources) {
+      if (!seen.has(source.itemId)) seen.set(source.itemId, source);
+    }
+    return [...seen.values()];
+  }, [pools, streamingSources]);
 
   const showEmptyState = messages.length === 0 && !isStreaming;
 
@@ -50,21 +76,20 @@ export function ChatMessageList({
         minHeight: 0,
         overscrollBehavior: 'contain',
         px: { xs: 2, sm: 3, lg: 4 },
-        py: { xs: 2.5, md: 3 },
+        pt: { xs: 3, md: 5 },
+        pb: 3,
       }}
     >
       <Stack
-        spacing={{ xs: 2.5, md: 3 }}
+        spacing={{ xs: 3, md: 4 }}
         sx={{ width: 1, maxWidth: CHAT_READING_WIDTH, minHeight: '100%', mx: 'auto' }}
       >
         {showEmptyState ? (
-          <EmptyContent
-            imgUrl="/icon/128.png"
-            description={t('chat.emptyHint')}
-            slotProps={{ img: { sx: { width: 48, height: 48 } } }}
-          />
+          <ChatEmptyState onSuggestion={onSuggestion} />
         ) : (
-          messages.map((message) => <ChatMessageItem key={message.id} message={message} />)
+          messages.map((message, index) => (
+            <ChatMessageItem key={message.id} message={message} citationPool={pools[index]} />
+          ))
         )}
 
         {isStreaming && (
@@ -72,6 +97,8 @@ export function ChatMessageList({
             message={{ id: 'streaming', role: 'assistant', content: streamingText }}
             activity={toolActivity}
             pending={streamingText.length === 0}
+            streaming
+            citationPool={streamingPool}
           />
         )}
       </Stack>

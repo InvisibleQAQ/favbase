@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // happy-dom provides navigator.language; detectLocale reads it. Default to 'en'
 // then flip via setLocale in tests so we control the resolved locale.
-import { t, setLocale, formatCompactNumber, getResolvedLocale } from './index';
+import { t, setLocale, formatCompactNumber, formatRelativeTime, getResolvedLocale } from './index';
 import type { LocaleKeys } from './locales/zh-CN';
 import { transcribeErrorSchema } from '@/lib/runtime-message/schemas';
 import type { TranscribeErrorCode } from '@/lib/transcription/types';
@@ -134,5 +134,28 @@ describe('formatCompactNumber', () => {
     expect(getResolvedLocale()).toBe('zh-CN');
     expect(formatCompactNumber(12000)).toBe('1.2万');
     expect(formatCompactNumber(120000000)).toBe('1.2亿');
+  });
+});
+
+describe('formatRelativeTime', () => {
+  const now = Date.UTC(2026, 11, 9, 12, 0, 0);
+
+  it('counts back in the largest whole unit within a week', () => {
+    setLocale('en');
+    expect(formatRelativeTime(now - 10_000, now)).toBe('now');
+    expect(formatRelativeTime(now - 5 * 60_000, now)).toBe('5 minutes ago');
+    expect(formatRelativeTime(now - 3 * 3_600_000, now)).toBe('3 hours ago');
+    expect(formatRelativeTime(now - 86_400_000, now)).toBe('yesterday');
+  });
+
+  it('reads clock skew as now and falls back to a date after a week', () => {
+    setLocale('en');
+    expect(formatRelativeTime(now + 60_000, now)).toBe('now');
+    expect(formatRelativeTime(now - 30 * 86_400_000, now)).not.toMatch(/ago/);
+  });
+
+  it('follows the active locale', () => {
+    setLocale('zh-CN');
+    expect(formatRelativeTime(now - 3 * 3_600_000, now)).toBe('3小时前');
   });
 });

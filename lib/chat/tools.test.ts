@@ -36,6 +36,7 @@ import { COLLECTION_PLATFORMS, type CollectionPlatform } from '@/lib/collections
 import { PLATFORM_DESCRIPTORS } from '@/lib/collections/platform-descriptor';
 import { deriveConfigurationBlockers } from '@/lib/collections/configuration-blockers';
 import { CHAT_SYSTEM_PROMPT } from './prompts';
+import { citationMarker } from './citations';
 import { chatTools } from './tools';
 
 const hybridRetrieveMock = vi.mocked(hybridRetrieve);
@@ -156,6 +157,11 @@ describe('chatTools', () => {
         similarity: 0.42,
         matched_terms: ['ml'],
       });
+      // The prompt teaches the model to cite by this field, in the grammar the
+      // chat UI resolves (lib/chat/citations.ts); renaming either breaks every
+      // citation silently.
+      expect(out.results[0]).toHaveProperty('item_id');
+      expect(CHAT_SYSTEM_PROMPT).toContain(citationMarker('item_id'));
       const [passedDb, passedQuery, passedOpts] = hybridRetrieveMock.mock.calls.at(-1)!;
       expect(passedDb).toBe(db);
       expect(passedQuery).toBe('ml');

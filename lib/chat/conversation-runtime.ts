@@ -52,6 +52,8 @@ export interface ConversationSummary {
 export interface ConversationRuntimeSnapshot {
   messages: ChatDisplayMessage[];
   streamingText: string;
+  /** Sources the streaming turn has retrieved so far, deduped; for live citations. */
+  streamingSources: ChatSource[];
   isStreaming: boolean;
   toolActivity: ToolActivity | null;
   status: ChatStatus;
@@ -278,6 +280,7 @@ export function createConversationRuntime({
   let snapshot: ConversationRuntimeSnapshot = {
     messages: [],
     streamingText: '',
+    streamingSources: [],
     isStreaming: false,
     toolActivity: null,
     status: 'idle',
@@ -350,6 +353,7 @@ export function createConversationRuntime({
     patch({
       messages: [],
       streamingText: '',
+      streamingSources: [],
       isStreaming: false,
       toolActivity: null,
       status: 'idle',
@@ -365,6 +369,7 @@ export function createConversationRuntime({
       activeConversationId: conversation.id,
       messages: rebuildDisplayMessages(conversation.modelMessages),
       streamingText: '',
+      streamingSources: [],
       isStreaming: false,
       toolActivity: null,
       status: 'idle',
@@ -411,6 +416,7 @@ export function createConversationRuntime({
       if (id === activeConversation?.id) {
         patch({
           streamingText: '',
+          streamingSources: [],
           isStreaming: false,
           toolActivity: null,
           status: 'idle',
@@ -422,6 +428,7 @@ export function createConversationRuntime({
       requestedConversationId = id;
       patch({
         streamingText: '',
+        streamingSources: [],
         isStreaming: false,
         toolActivity: null,
         status: 'idle',
@@ -469,6 +476,7 @@ export function createConversationRuntime({
       const priorDisplay = snapshot.messages;
       patch({
         streamingText: '',
+        streamingSources: [],
         isStreaming: true,
         toolActivity: null,
         status: 'streaming',
@@ -504,6 +512,7 @@ export function createConversationRuntime({
               const sources = outputToSources(part.output);
               turnSources.push(...sources);
               patch({
+                streamingSources: dedupeSources(turnSources),
                 toolActivity: {
                   kind: 'search',
                   phase: 'output-available',
@@ -587,7 +596,12 @@ export function createConversationRuntime({
       } finally {
         if (owns(owner) && activeController === controller) {
           activeController = null;
-          patch({ streamingText: '', isStreaming: false, toolActivity: null });
+          patch({
+            streamingText: '',
+            streamingSources: [],
+            isStreaming: false,
+            toolActivity: null,
+          });
         }
       }
     },
@@ -601,6 +615,7 @@ export function createConversationRuntime({
       if (deletingActive || deletingRequested) {
         patch({
           streamingText: '',
+          streamingSources: [],
           isStreaming: false,
           toolActivity: null,
           status: 'idle',

@@ -9,7 +9,9 @@ import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 
 import { useTranslation } from '@/lib/i18n/use-translation';
+import { SectionTitleBar } from '../../components/collection/section-title-bar';
 import { DASHBOARD_LAYOUT_QUERY, DashboardContent } from '../../layouts/dashboard';
+import { ChatNotConfigured } from './chat-empty-states';
 import { ChatHeader } from './chat-header';
 import { ChatMessageInput } from './chat-message-input';
 import { CHAT_READING_WIDTH, ChatMessageList } from './chat-message-list';
@@ -29,6 +31,10 @@ interface ChatWorkspaceProps {
  * (`layout.tsx`) — conversation rail beside a header + message log + composer.
  * `ChatView` only wires `useChatAgent`; the controlled shell is `ChatWorkspace`.
  *
+ * As in Minimal, the route heading sits above the card (here the shared
+ * `SectionTitleBar`, the page's single h1) and the card header names the open
+ * conversation. The card fills the rest of the fixed-height column.
+ *
  * The rail is permanent at `lg+` and collapsible to icon width; below `lg` it
  * moves into a temporary Drawer opened from the header (auto-closed when the
  * viewport widens past `lg`, so its focus trap and scroll lock cannot be
@@ -45,11 +51,13 @@ export function ChatWorkspace({ agent }: ChatWorkspaceProps) {
   const {
     messages,
     streamingText,
+    streamingSources,
     toolActivity,
     status,
     errorKind,
     isStreaming,
     configured,
+    modelName,
     loading,
     send,
     stop,
@@ -97,21 +105,17 @@ export function ChatWorkspace({ agent }: ChatWorkspaceProps) {
       );
     }
 
-    if (!configured) {
-      return (
-        <Box sx={{ width: 1, maxWidth: 880, mx: 'auto', p: { xs: 2, md: 3 } }}>
-          <Alert severity="info">{t('chat.llmNotConfigured')}</Alert>
-        </Box>
-      );
-    }
+    if (!configured) return <ChatNotConfigured />;
 
     return (
       <>
         <ChatMessageList
           messages={messages}
           streamingText={streamingText}
+          streamingSources={streamingSources}
           toolActivity={toolActivity}
           isStreaming={isStreaming}
+          onSuggestion={send}
         />
 
         {status === 'error' && (
@@ -140,8 +144,10 @@ export function ChatWorkspace({ agent }: ChatWorkspaceProps) {
         pb: { xs: 1.5, md: 2.5 },
       }}
     >
+      <SectionTitleBar title={t('chat.title')} />
+
       <ChatLayout
-        aria-labelledby="chat-page-title"
+        aria-label={t('chat.title')}
         slots={{
           nav: (
             <ChatNav
@@ -159,6 +165,7 @@ export function ChatWorkspace({ agent }: ChatWorkspaceProps) {
           header: (
             <ChatHeader
               conversationTitle={activeTitle}
+              modelName={configured ? modelName : null}
               historyTriggerRef={historyTriggerRef}
               onOpenHistory={() => setHistoryOpen(true)}
             />

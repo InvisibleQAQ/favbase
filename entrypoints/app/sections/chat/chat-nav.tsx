@@ -1,6 +1,9 @@
+import { useState } from 'react';
+
 import Box from '@mui/material/Box';
-import Button from '@mui/material/Button';
 import IconButton from '@mui/material/IconButton';
+import InputAdornment from '@mui/material/InputAdornment';
+import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 
@@ -27,10 +30,16 @@ export interface ChatNavProps {
 }
 
 /**
- * Conversation list. The desktop rail collapses from `CHAT_NAV_WIDTH` to
- * `CHAT_NAV_COLLAPSE_WIDTH` (Minimal's chat nav); the same component fills the
- * mobile Drawer, where collapsing is meaningless and the header carries a close
- * button instead of the collapse toggle.
+ * Conversation list in Minimal's nav shape: a top row of icon actions, a
+ * search field, then the rows. The desktop rail collapses from
+ * `CHAT_NAV_WIDTH` to `CHAT_NAV_COLLAPSE_WIDTH`; the same component fills the
+ * mobile Drawer, where collapsing is meaningless and the top row carries a
+ * close button instead of the collapse toggle.
+ *
+ * Minimal's search looks up contacts to start a conversation with; ours
+ * filters the existing conversations by title, in memory. Minimal's account
+ * avatar (presence, profile menu) has no counterpart, so the row leads with
+ * the list's name instead.
  */
 export function ChatNav({
   variant,
@@ -45,22 +54,34 @@ export function ChatNav({
   onDelete,
 }: ChatNavProps) {
   const { t } = useTranslation();
+  const [query, setQuery] = useState('');
   const rail = variant === 'rail';
   const collapsed = rail && collapse;
 
-  const renderHeader = () => (
+  const untitled = t('chat.untitledConversation');
+  const needle = query.trim().toLocaleLowerCase();
+  const visible = needle
+    ? conversations.filter((conversation) =>
+        (conversation.title || untitled).toLocaleLowerCase().includes(needle),
+      )
+    : conversations;
+  // The collapsed rail hides the search field, so it must not hide rows either.
+  const rows = collapsed ? conversations : visible;
+
+  const renderTopRow = () => (
     <Box
       sx={{
         display: 'flex',
         alignItems: 'center',
-        gap: 1,
-        p: 2.5,
-        pb: 1.5,
+        gap: 0.5,
+        pt: 2.5,
+        px: 2.5,
+        pb: collapsed ? 1.5 : 0,
         ...(collapsed && { px: 1, flexDirection: 'column' }),
       }}
     >
       {!collapsed && (
-        <Typography variant="subtitle2" noWrap sx={{ flexGrow: 1, minWidth: 0 }}>
+        <Typography variant="subtitle1" noWrap sx={{ flexGrow: 1, minWidth: 0 }}>
           {t('chat.conversationHistory')}
         </Typography>
       )}
@@ -68,45 +89,77 @@ export function ChatNav({
       {onToggleCollapse && (
         <Tooltip title={collapsed ? t('chat.expandNav') : t('chat.collapseNav')}>
           <IconButton
-            size="small"
             aria-label={collapsed ? t('chat.expandNav') : t('chat.collapseNav')}
             aria-expanded={!collapsed}
             onClick={onToggleCollapse}
           >
-            <Iconify
-              width={18}
-              icon={collapsed ? 'eva:arrow-ios-forward-fill' : 'eva:arrow-ios-back-fill'}
-            />
+            <Iconify icon={collapsed ? 'eva:arrow-ios-forward-fill' : 'eva:arrow-ios-back-fill'} />
           </IconButton>
         </Tooltip>
       )}
+
+      <Tooltip title={t('chat.newConversation')}>
+        <IconButton aria-label={t('chat.newConversation')} onClick={onNew}>
+          <Iconify icon="mingcute:add-line" />
+        </IconButton>
+      </Tooltip>
 
       {onClose && (
         <Tooltip title={t('chat.closeHistory')}>
-          <IconButton size="small" aria-label={t('chat.closeHistory')} onClick={onClose}>
-            <Iconify icon="mingcute:close-line" width={18} />
-          </IconButton>
-        </Tooltip>
-      )}
-
-      {collapsed && (
-        <Tooltip title={t('chat.newConversation')}>
-          <IconButton size="small" aria-label={t('chat.newConversation')} onClick={onNew}>
-            <Iconify icon="mingcute:add-line" width={18} />
+          <IconButton aria-label={t('chat.closeHistory')} onClick={onClose}>
+            <Iconify icon="mingcute:close-line" />
           </IconButton>
         </Tooltip>
       )}
     </Box>
   );
 
+  const renderSearch = () => (
+    <Box sx={{ p: 2.5, pt: 2 }}>
+      <TextField
+        fullWidth
+        value={query}
+        placeholder={t('chat.searchConversations')}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          // Escape clears a live query first; only an empty field lets it
+          // through to close the mobile Drawer.
+          if (event.key === 'Escape' && query) {
+            event.stopPropagation();
+            setQuery('');
+          }
+        }}
+        slotProps={{
+          htmlInput: { 'aria-label': t('chat.searchConversations') },
+          input: {
+            startAdornment: (
+              <InputAdornment position="start">
+                <Iconify icon="eva:search-fill" sx={{ color: 'text.secondary' }} />
+              </InputAdornment>
+            ),
+          },
+        }}
+      />
+    </Box>
+  );
+
   const renderNotice = (message: string, error?: boolean) => (
     <Typography
-      variant="caption"
-      sx={{ display: 'block', px: 2.5, py: 0.75, color: error ? 'error.main' : 'text.secondary' }}
+      variant="body2"
+      sx={{ display: 'block', px: 2.5, py: 1, color: error ? 'error.main' : 'text.secondary' }}
     >
       {message}
     </Typography>
   );
+
+  // Notices are prose: at 96px there is nowhere to read them.
+  const renderNotices = () => {
+    if (collapsed) return null;
+    if (loadError) return renderNotice(t('chat.historyLoadFailed'), true);
+    if (conversations.length === 0) return renderNotice(t('chat.noConversations'));
+    if (visible.length === 0) return renderNotice(t('chat.noSearchResults', { query: query.trim() }));
+    return null;
+  };
 
   return (
     <Box
@@ -132,32 +185,18 @@ export function ChatNav({
           : { display: 'flex', width: 1, height: 1 }),
       })}
     >
-      {renderHeader()}
+      {renderTopRow()}
 
-      {!collapsed && (
-        <Box sx={{ px: 2.5, pb: 1.5 }}>
-          <Button
-            fullWidth
-            variant="soft"
-            color="primary"
-            startIcon={<Iconify icon="mingcute:add-line" width={18} />}
-            onClick={onNew}
-          >
-            {t('chat.newConversation')}
-          </Button>
-        </Box>
-      )}
+      {/* Collapsed, the search would filter a list the user can no longer
+          read, so it is dropped rather than squeezed (as in Minimal). */}
+      {!collapsed && renderSearch()}
 
-      <Scrollbar sx={{ pb: 1.5 }}>
-        {/* Notices are prose: at 96px there is nowhere to read them. */}
-        {!collapsed && loadError && renderNotice(t('chat.historyLoadFailed'), true)}
-        {!collapsed && !loadError && conversations.length === 0 && (
-          renderNotice(t('chat.noConversations'))
-        )}
+      <Scrollbar sx={{ pb: 1 }}>
+        {renderNotices()}
 
-        {!loadError && conversations.length > 0 && (
+        {!loadError && rows.length > 0 && (
           <Box component="ul" sx={{ m: 0, p: 0, listStyle: 'none' }}>
-            {conversations.map((conversation) => (
+            {rows.map((conversation) => (
               <ChatNavItem
                 key={conversation.id}
                 conversation={conversation}

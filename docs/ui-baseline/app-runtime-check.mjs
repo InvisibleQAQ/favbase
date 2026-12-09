@@ -809,8 +809,8 @@ check(
 
 await goto('/chat');
 await cdp.send('Target.activateTarget', { targetId });
-// The history trigger sits in the chat card header (docs/25 Step 9); the h1's
-// parent is now the title column and holds no button.
+// The history trigger is the only button in the chat card header (docs/25
+// Step 9); the h1 sits above the card (docs/43 D1) and holds no button.
 const chatHistoryLabel = await evaluate(`document.querySelector('[data-slot="chat-header"] button')?.getAttribute('aria-label')`);
 await evaluate(`document.querySelector('[data-slot="chat-header"] button')?.click()`);
 await sleep(400);

@@ -851,6 +851,9 @@ tests that mock the title bar assert the `links` data, never a mock's DOM.
 
 ### Chat
 
+- The route `h1` sits above the card in the shared `SectionTitleBar`, as in
+  Minimal; the card header names the open conversation and its model, and the
+  card `section` is labelled by `aria-label` (docs/43 D1).
 - The workspace is Minimal's chat card (`sections/chat/layout.tsx`): one
   elevated 16px surface holding three slots — rail, 72px header, main. The rail
   is permanent only at `lg+`; below `lg`, history uses a temporary Drawer. The
@@ -864,17 +867,26 @@ tests that mock the title bar assert the `links` data, never a mock's DOM.
   where the dashboard rail does not), and preserves the exit-focus contract in
   section 12.
 - The user question takes Minimal's bubble (`p 1.5`, `maxWidth 320`,
-  `borderRadius 1`, 16% brand wash); the assistant answer stays frameless
-  across the full track. A 320px answer cannot hold a markdown table, and
+  `borderRadius 1`, 16% brand wash); the assistant answer takes Minimal's
+  incoming frame (32px avatar, name caption) but stays frameless across the
+  full track. A 320px answer cannot hold a markdown table, and
   `ChatMarkdown` already paints code on `background.neutral`.
 - The composer is a 56px-floor `InputBase` bar with a top divider. It carries no
   attachment / emoji / microphone control: Minimal's are decorative, and a
-  button that does nothing is worse than no button.
+  button that does nothing is worse than no button. Send and stop are round
+  36px `Button`s (contained / soft primary), named by `aria-label`.
+- Row and answer actions (conversation delete, copy answer) rest at
+  `opacity: 0` and show on hover or `focus-within`, and always under
+  `(hover: none)`; the row's hover and active wash belong to the `li`.
 - User messages remain plain text. Completed and streaming assistant messages
   both use `ChatMarkdown`; unclosed fenced code and links must render without
   throwing. Code and table containers own horizontal overflow.
 - Tool activity is a named live status; source rows consume neutral/divider/
   action tokens and retain their protected outbound-open behavior.
+- Citations are paper style (docs/43 D8): bracketed superscript `[n]` in
+  `text.accent`, a tooltip naming the source, and a numbered References list
+  under a dashed divider; uncited retrievals sit behind a disclosure. An
+  unresolvable marker renders nothing — never a link.
 
 ### Vertical Tabs
 

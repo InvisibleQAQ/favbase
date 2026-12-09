@@ -275,3 +275,40 @@ describe('ConversationRuntime ownership', () => {
     );
   });
 });
+
+describe('ConversationRuntime live sources', () => {
+  it('exposes retrieved sources while the turn streams and clears them when it settles', async () => {
+    const release = deferred<void>();
+    const sourcesVisible = deferred<void>();
+    const createStream = vi.fn(async () => ({
+      fullStream: (async function* () {
+        const output = {
+          results: [
+            { item_id: 'i1', title: 'One', url: 'https://x/1', platform: 'github' },
+            { item_id: 'i1', title: 'One', url: 'https://x/1', platform: 'github' },
+          ],
+        };
+        yield { type: 'tool-result' as const, toolName: 'searchKnowledgeBase', output };
+        sourcesVisible.resolve();
+        await release.promise;
+        yield { type: 'text-delta' as const, text: 'Answer [cite:i1]' };
+      })(),
+      response: Promise.resolve({
+        messages: [{ role: 'assistant' as const, content: 'Answer [cite:i1]' }],
+      }),
+    }));
+    const runtime = createConversationRuntime({ store: createStore(), createStream });
+
+    const sending = runtime.send('Question', {} as LanguageModel);
+    await sourcesVisible.promise;
+    await Promise.resolve();
+    expect(runtime.getSnapshot().streamingSources).toEqual([
+      { itemId: 'i1', title: 'One', url: 'https://x/1', platform: 'github', score: undefined },
+    ]);
+
+    release.resolve();
+    await sending;
+    expect(runtime.getSnapshot().streamingSources).toEqual([]);
+    expect(runtime.getSnapshot().messages.at(-1)?.sources).toHaveLength(1);
+  });
+});

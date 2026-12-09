@@ -1,108 +1,156 @@
+import { useId, useState, type ReactNode } from 'react';
+
 import Box from '@mui/material/Box';
+import Button from '@mui/material/Button';
 import ButtonBase from '@mui/material/ButtonBase';
+import Collapse from '@mui/material/Collapse';
 import Typography from '@mui/material/Typography';
 import type { Theme } from '@mui/material/styles';
-import { varAlpha } from 'minimal-shared/utils';
 
-import { isCollectionPlatform } from '@/lib/collections';
 import { useTranslation } from '@/lib/i18n/use-translation';
 import { Iconify } from '../../components/iconify';
-import { collectionPlatformById } from '../../collection-platform-registry';
-import type { ChatSource } from './use-chat-agent';
 import { hoverLiftSx, hoverLiftTransition } from '../../utils/hover-lift';
+import { sourcePlatform } from './source-platform';
+import type { ChatSource } from './use-chat-agent';
+
+interface SourceCardsProps {
+  /** Sources the answer cites, in citation order: index 0 is [1]. */
+  cited: ChatSource[];
+  /** Retrieved this turn but not cited. */
+  others: ChatSource[];
+}
 
 /**
- * Compact source cards under an assistant answer. Each card shows the platform
- * icon + title (+ optional relevance score) and opens the original URL in a new
- * tab on click.
+ * The answer's reference list, paper style: the cited sources numbered to
+ * match the superscripts in the text, then whatever else the search returned
+ * behind a disclosure. An answer that cites nothing (a model that ignored the
+ * marker rule, or a conversation from before citations) lists everything it
+ * retrieved, unnumbered and open, as the source cards always did.
  *
- * Click strategy (honest): no platform has an internal per-item detail route —
- * `/collections/bilibili/:mediaId` and `/collections/bookmarks/:folderId` are
- * FOLDER routes, not item routes, and the retrieval tool only surfaces the
- * original `url` (not a platform-native item id). So every source opens its
- * originalUrl via `window.open(url, '_blank', 'noopener')`.
+ * Every row opens the original `url` in a new tab: no platform has an
+ * internal per-item route (`/collections/<platform>/:id` are folder routes),
+ * and retrieval only surfaces the original url. The RRF `score` is not shown:
+ * it only orders one search's results and means nothing to a reader.
  */
-export function SourceCards({ sources }: { sources: ChatSource[] }) {
+export function SourceCards({ cited, others }: SourceCardsProps) {
   const { t } = useTranslation();
-  if (sources.length === 0) return null;
-  const sourcesLabel = t('chat.sourcesTitle', { n: sources.length });
+  const [showOthers, setShowOthers] = useState(false);
+  const othersId = useId();
+
+  if (cited.length === 0 && others.length === 0) return null;
+
+  if (cited.length === 0) {
+    const label = t('chat.sourcesTitle', { n: others.length });
+    return (
+      <ReferenceSection heading={label}>
+        <SourceList label={label} sources={others} />
+      </ReferenceSection>
+    );
+  }
+
+  const referencesLabel = t('chat.referencesTitle');
 
   return (
-    <Box sx={{ mt: 1.25 }}>
+    <ReferenceSection heading={referencesLabel}>
+      <SourceList label={referencesLabel} sources={cited} numbered />
+
+      {others.length > 0 && (
+        <>
+          <Button
+            size="small"
+            color="inherit"
+            aria-expanded={showOthers}
+            aria-controls={othersId}
+            onClick={() => setShowOthers((prev) => !prev)}
+            endIcon={
+              <Iconify
+                width={16}
+                icon={showOthers ? 'eva:arrow-ios-upward-fill' : 'eva:arrow-ios-downward-fill'}
+              />
+            }
+            sx={{ mt: 0.5, color: 'text.secondary' }}
+          >
+            {t(showOthers ? 'chat.hideMoreRetrieved' : 'chat.moreRetrieved', { n: others.length })}
+          </Button>
+
+          <Collapse in={showOthers} id={othersId} unmountOnExit>
+            <SourceList label={t('chat.sourcesTitle', { n: others.length })} sources={others} />
+          </Collapse>
+        </>
+      )}
+    </ReferenceSection>
+  );
+}
+
+function ReferenceSection({ heading, children }: { heading: string; children: ReactNode }) {
+  return (
+    <Box
+      data-slot="chat-references"
+      sx={(theme) => ({
+        mt: 2,
+        pt: 1.5,
+        width: 1,
+        borderTop: `dashed 1px ${theme.vars.palette.divider}`,
+      })}
+    >
       <Typography
         variant="caption"
+        component="p"
         sx={(theme) => ({
-          display: 'block',
-          mb: 0.75,
+          mb: 0.5,
           fontWeight: theme.typography.fontWeightSemiBold,
           color: theme.vars.palette.text.secondary,
         })}
       >
-        {sourcesLabel}
+        {heading}
       </Typography>
-      <Box
-        component="ul"
-        aria-label={sourcesLabel}
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'repeat(2, minmax(0, 1fr))' },
-          gap: 0.75,
-          m: 0,
-          p: 0,
-          listStyle: 'none',
-        }}
-      >
-        {sources.map((source) => (
-          <Box component="li" key={source.itemId} sx={{ minWidth: 0 }}>
-            <SourceCardItem source={source} openLabel={t('chat.openSource')} />
-          </Box>
-        ))}
-      </Box>
+      {children}
     </Box>
   );
 }
 
-interface SourceCardItemProps {
-  source: ChatSource;
-  openLabel: string;
+interface SourceListProps {
+  label: string;
+  sources: ChatSource[];
+  numbered?: boolean;
 }
 
-function SourceCardItem({ source, openLabel }: SourceCardItemProps) {
+function SourceList({ label, sources, numbered = false }: SourceListProps) {
+  return (
+    <Box
+      component={numbered ? 'ol' : 'ul'}
+      aria-label={label}
+      sx={{ m: 0, p: 0, listStyle: 'none', display: 'grid', gap: 0.25 }}
+    >
+      {sources.map((source, index) => (
+        <Box component="li" key={source.itemId} sx={{ minWidth: 0 }}>
+          <SourceRow source={source} number={numbered ? index + 1 : undefined} />
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function SourceRow({ source, number }: { source: ChatSource; number?: number }) {
   const { t } = useTranslation();
-  const meta = isCollectionPlatform(source.platform)
-    ? collectionPlatformById.get(source.platform)
-    : undefined;
-  const platformLabel = meta ? t(meta.title) : source.platform;
+  const platform = sourcePlatform(source, t);
   const canOpen = Boolean(source.url);
+  const title = source.title || source.url;
 
-  const handleOpen = () => {
-    if (canOpen) window.open(source.url, '_blank', 'noopener,noreferrer');
-  };
-
-  const itemSx = (theme: Theme) => ({
+  const rowSx = (theme: Theme) => ({
     display: 'flex',
     width: 1,
-    minHeight: 60,
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'flex-start',
     gap: 1,
-    px: 1.25,
-    py: 0.875,
+    px: 1,
+    py: 0.75,
     borderRadius: 0.75,
-    border: `1px solid ${theme.vars.palette.divider}`,
-    bgcolor: theme.vars.palette.background.neutral,
     color: theme.vars.palette.text.primary,
     textAlign: 'left' as const,
-    transition: hoverLiftTransition(theme, ['border-color', 'background-color']),
+    transition: hoverLiftTransition(theme, ['background-color']),
     ...(canOpen && {
-      ...hoverLiftSx(theme, {
-        distance: 2,
-        hover: {
-          borderColor: varAlpha(theme.vars.palette.text.primaryChannel, 0.24),
-          bgcolor: theme.vars.palette.action.hover,
-        },
-      }),
-      '&:active': { transform: 'translateY(1px)' },
+      ...hoverLiftSx(theme, { distance: 2, hover: { bgcolor: theme.vars.palette.action.hover } }),
       '&.Mui-focusVisible': {
         outline: `2px solid ${theme.vars.palette.primary.main}`,
         outlineOffset: 1,
@@ -112,11 +160,27 @@ function SourceCardItem({ source, openLabel }: SourceCardItemProps) {
 
   const content = (
     <>
-      {meta && (
+      {number !== undefined && (
+        <Typography
+          variant="caption"
+          aria-hidden
+          sx={(theme) => ({
+            flexShrink: 0,
+            minWidth: 24,
+            lineHeight: '20px',
+            fontWeight: theme.typography.fontWeightSemiBold,
+            fontVariantNumeric: 'tabular-nums',
+            color: theme.vars.palette.text.secondary,
+          })}
+        >
+          [{number}]
+        </Typography>
+      )}
+      {platform.icon && (
         <Iconify
-          icon={meta.icon}
-          width={18}
-          sx={(theme) => ({ flexShrink: 0, color: theme.vars.palette.text.secondary })}
+          icon={platform.icon}
+          width={16}
+          sx={(theme) => ({ flexShrink: 0, mt: '2px', color: theme.vars.palette.text.secondary })}
         />
       )}
       <Box sx={{ minWidth: 0, flexGrow: 1 }}>
@@ -126,41 +190,39 @@ function SourceCardItem({ source, openLabel }: SourceCardItemProps) {
             display: '-webkit-box',
             overflow: 'hidden',
             fontWeight: theme.typography.fontWeightMedium,
-            color: theme.vars.palette.text.primary,
-            lineHeight: 1.35,
+            lineHeight: '20px',
             WebkitBoxOrient: 'vertical',
             WebkitLineClamp: 2,
           })}
         >
-          {source.title || source.url}
+          {title}
         </Typography>
-        <Typography
-          variant="caption"
-          noWrap
-          sx={(theme) => ({ display: 'block', mt: 0.25, color: theme.vars.palette.text.secondary })}
-        >
-          {platformLabel}
-          {typeof source.score === 'number' ? ` · ${source.score.toFixed(2)}` : ''}
+        <Typography variant="caption" noWrap sx={{ display: 'block', color: 'text.secondary' }}>
+          {platform.label}
         </Typography>
       </Box>
       {canOpen && (
         <Iconify
           icon="eva:diagonal-arrow-right-up-fill"
           width={16}
-          sx={(theme) => ({ flexShrink: 0, color: theme.vars.palette.text.secondary })}
+          sx={(theme) => ({ flexShrink: 0, mt: '2px', color: theme.vars.palette.text.secondary })}
         />
       )}
     </>
   );
 
-  if (!canOpen) return <Box sx={itemSx}>{content}</Box>;
+  if (!canOpen) return <Box sx={rowSx}>{content}</Box>;
 
   return (
     <ButtonBase
       type="button"
-      aria-label={`${openLabel}: ${source.title || source.url}`}
-      onClick={handleOpen}
-      sx={itemSx}
+      aria-label={
+        number !== undefined
+          ? t('chat.citationLabel', { n: number, title })
+          : `${t('chat.openSource')}: ${title}`
+      }
+      onClick={() => window.open(source.url, '_blank', 'noopener,noreferrer')}
+      sx={rowSx}
     >
       {content}
     </ButtonBase>

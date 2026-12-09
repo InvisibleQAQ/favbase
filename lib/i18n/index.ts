@@ -92,6 +92,27 @@ export function formatDateTime(timestamp: number): string {
   }).format(timestamp);
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * Locale-aware "how long ago" (`3 hours ago` / `3小时前`, `now` / `现在`) for
+ * the past week; older timestamps fall back to a medium date. Future
+ * timestamps (clock skew) read as now. The text does not tick by itself: it
+ * refreshes when the caller re-renders.
+ * Consumers must subscribe via `useTranslation()` to re-render on locale change.
+ */
+export function formatRelativeTime(timestamp: number, now: number = Date.now()): string {
+  const elapsed = Math.max(0, now - timestamp);
+  const rtf = new Intl.RelativeTimeFormat(currentLocale, { numeric: 'auto' });
+  if (elapsed < MINUTE_MS) return rtf.format(0, 'second');
+  if (elapsed < HOUR_MS) return rtf.format(-Math.floor(elapsed / MINUTE_MS), 'minute');
+  if (elapsed < DAY_MS) return rtf.format(-Math.floor(elapsed / HOUR_MS), 'hour');
+  if (elapsed < 7 * DAY_MS) return rtf.format(-Math.floor(elapsed / DAY_MS), 'day');
+  return new Intl.DateTimeFormat(currentLocale, { dateStyle: 'medium' }).format(timestamp);
+}
+
 export function subscribeLocale(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
